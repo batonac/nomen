@@ -50,6 +50,8 @@ ui/*.slint ── src/ui.rs (controller, UI thread)
 
 **Search** (`src/db.rs`). A trigram full-text index covers names (weight 4) and all metadata values (weight 1). Every term has to occur somewhere in the file's name or metadata.
 
+**Window frame** (`src/ui/frame.rs`, `ui/titlebar.slint`). The window has no frame of the system; the toolbar takes its place, and has the buttons in the order that the desktop gives. On macOS the system's frame stays, but is transparent and lies on top of the toolbar. This needs Slint's access to winit, which may change with any minor release.
+
 **UI** (`src/ui.rs`, `src/ui/`, `ui/`). All views share one model of the folder, which formats rows and asks for thumbnails only when they become visible. What is typed into the sidebar is kept by the controller together with the files it is meant for, and saved before the selection changes. Results that arrive after the user has moved on are dropped, and refreshes wait while a cell is being edited.
 
 **Places** (`src/places.rs`, `src/places/`, `src/ui/places.rs`, `ui/places.slint`). Pins belong to the desktop and are not copied. `places/` reads them for each system and, on Linux, edits the desktop's file while keeping everything in it that Nomen does not understand. Loading happens in the background and never touches a path on a remote or automounted file system.

@@ -1,0 +1,114 @@
+import { Theme } from "theme.slint";
+
+export enum WindowButton { minimize, maximize, close }
+
+// How this system draws windows; src/ui/frame.rs knows.
+export global Frame {
+    // The frame is ours to draw. Otherwise the system puts its own buttons on
+    // top of the toolbar, which leaves room for them.
+    in property <bool> own: true;
+    in property <length> room-for-buttons;
+    in property <[WindowButton]> left;
+    in property <[WindowButton]> right;
+    // Wide ones without a gap, in the corner of the window.
+    in property <bool> windows-style;
+    callback minimize();
+    callback toggle-maximized();
+    callback show-menu(x: length, y: length);
+}
+
+component TitleButton inherits Rectangle {
+    in property <WindowButton> kind;
+    in property <bool> maximized;
+    callback clicked <=> touch.clicked;
+
+    private property <bool> red: root.kind == WindowButton.close && Frame.windows-style && touch.has-hover;
+
+    width: Frame.windows-style ? 46px : 28px;
+    accessible-role: button;
+    accessible-label: root.kind == WindowButton.close ? "Close"
+        : root.kind == WindowButton.minimize ? "Minimize"
+        : root.maximized ? "Restore" : "Maximize";
+    accessible-action-default => { touch.clicked(); }
+
+    Rectangle {
+        width: Frame.windows-style ? parent.width : 24px;
+        height: Frame.windows-style ? parent.height : 24px;
+        border-radius: Frame.windows-style ? 0px : 12px;
+        background: root.red ? #c42b1c : touch.pressed ? Theme.selection
+            : touch.has-hover || !Frame.windows-style ? Theme.border : transparent;
+    }
+    Image {
+        width: 16px;
+        height: 16px;
+        source: root.kind == WindowButton.close ? @image-url("icons/window-close.svg")
+            : root.kind == WindowButton.minimize ? @image-url("icons/window-minimize.svg")
+            : root.maximized ? @image-url("icons/window-restore.svg")
+            : @image-url("icons/window-maximize.svg");
+        colorize: root.red ? white : Theme.text;
+    }
+    touch := TouchArea { }
+}
+
+// The toolbar, which is the title bar as well: what its contents leave free
+// moves the window.
+export component TitleBar inherits Rectangle {
+    in property <bool> maximized;
+    in property <bool> full-screen;
+    callback close();
+
+    background: Theme.surface;
+    vertical-stretch: 0;
+
+    // Behind the contents rather than around them, or selecting text in the
+    // search field would move the window.
+    WindowMoveArea {
+        enabled: !root.full-screen;
+        background-touch := TouchArea {
+            double-clicked => { Frame.toggle-maximized(); }
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                    Frame.show-menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        for kind in Frame.own ? Frame.left : []: TitleButton {
+            kind: kind;
+            maximized: root.maximized;
+            clicked => { root.press(kind); }
+        }
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            padding: 6px;
+            padding-left: !Frame.own && !root.full-screen ? Frame.room-for-buttons : 8px;
+            padding-right: 8px;
+            spacing: 6px;
+            @children
+        }
+        for kind in Frame.own ? Frame.right : []: TitleButton {
+            kind: kind;
+            maximized: root.maximized;
+            clicked => { root.press(kind); }
+        }
+        if Frame.own && !Frame.windows-style && Frame.right.length > 0: Rectangle { width: 6px; }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.border;
+    }
+
+    function press(kind: WindowButton) {
+        if kind == WindowButton.close {
+            root.close();
+        } else if kind == WindowButton.minimize {
+            Frame.minimize();
+        } else {
+            Frame.toggle-maximized();
+        }
+    }
+}

@@ -27,56 +27,60 @@ export component Breadcrumb inherits Rectangle {
 
     clip: true;
     horizontal-stretch: 1;
+    min-width: 100px;
 
     // When space is short the start is cut off: the end matters most.
-    if !root.editing: HorizontalLayout {
+    // The links move the window when dragged, like the rest of the toolbar.
+    if !root.editing: WindowMoveArea {
         x: min(0px, root.width - self.width);
-        width: self.preferred-width;
-        for segment[i] in root.segments: HorizontalLayout {
-            link := Rectangle {
-                private property <bool> last: i == root.segments.length - 1;
-                border-radius: 3px;
-                background: touch.has-hover && !self.last ? Theme.border : transparent;
-                accessible-role: button;
-                accessible-label: segment.label;
-                accessible-action-default => { touch.clicked(); }
-                HorizontalLayout {
-                    padding-left: 5px;
-                    padding-right: 5px;
-                    Text {
-                        text: segment.label;
-                        color: link.last ? Theme.text : Theme.accent;
-                        font-weight: link.last ? 600 : 400;
-                        font-size: Theme.font-size;
-                        vertical-alignment: center;
-                    }
-                }
-                touch := TouchArea {
-                    clicked => {
-                        if !link.last {
-                            root.navigate(segment.path);
+        width: links.preferred-width;
+        links := HorizontalLayout {
+            for segment[i] in root.segments: HorizontalLayout {
+                link := Rectangle {
+                    private property <bool> last: i == root.segments.length - 1;
+                    border-radius: 3px;
+                    background: touch.has-hover && !self.last ? Theme.border : transparent;
+                    accessible-role: button;
+                    accessible-label: segment.label;
+                    accessible-action-default => { touch.clicked(); }
+                    HorizontalLayout {
+                        padding-left: 5px;
+                        padding-right: 5px;
+                        Text {
+                            text: segment.label;
+                            color: link.last ? Theme.text : Theme.accent;
+                            font-weight: link.last ? 600 : 400;
+                            font-size: Theme.font-size;
+                            vertical-alignment: center;
                         }
                     }
-                    double-clicked => {
-                        if link.last {
-                            root.editing = true;
+                    touch := TouchArea {
+                        clicked => {
+                            if !link.last {
+                                root.navigate(segment.path);
+                            }
+                        }
+                        double-clicked => {
+                            if link.last {
+                                root.editing = true;
+                            }
                         }
                     }
                 }
-            }
-            separator := Text {
-                text: "›";
-                width: 14px;
-                color: arrow.has-hover ? Theme.text : Theme.muted;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                accessible-role: button;
-                accessible-label: "Folders in \{segment.label}";
-                arrow := TouchArea {
-                    clicked => {
-                        root.menu-path = segment.path;
-                        root.menu-x = separator.absolute-position.x - root.absolute-position.x;
-                        root.list-children(segment.path);
+                separator := Text {
+                    text: "›";
+                    width: 14px;
+                    color: arrow.has-hover ? Theme.text : Theme.muted;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    accessible-role: button;
+                    accessible-label: "Folders in \{segment.label}";
+                    arrow := TouchArea {
+                        clicked => {
+                            root.menu-path = segment.path;
+                            root.menu-x = separator.absolute-position.x - root.absolute-position.x;
+                            root.list-children(segment.path);
+                        }
                     }
                 }
             }

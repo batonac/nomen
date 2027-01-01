@@ -133,12 +133,26 @@ to create namespaces; otherwise they run unconfined.
 Thumbnails are shared with other programs through the desktop's own cache in
 `~/.cache/thumbnails`.
 
+### Window
+
+The toolbar is the title bar as well. Drag its free space or the path to move
+the window, double-click the free space to maximize it, and drag the edges to
+resize it. The buttons follow the system:
+
+| System | Buttons |
+| --- | --- |
+| GNOME and other Linux desktops | As in `button-layout`, which the XDG desktop portal passes on. Tiling desktops often have just a close button. |
+| KDE Plasma | As in the settings for window decorations |
+| Windows | Minimize, maximize and close on the right |
+| macOS | The system's own, on top of the toolbar |
+
 ## How it is put together
 
 | | |
 | --- | --- |
 | `ui/*.slint` | The window |
 | `src/ui.rs`, `src/ui/` | Connects the window to the engine; runs on the UI thread |
+| `src/ui/frame.rs`, `ui/titlebar.slint` | The frame of the window |
 | `src/engine.rs` | Everything the app can do, without a UI |
 | `src/index/` | Background indexing, folder watching, and writing edits to files |
 | `src/db.rs` | The index: schema, queries, search |
