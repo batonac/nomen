@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Nomen
+GenericName=File Manager
+Comment=Browse files and edit their metadata like a spreadsheet
+Exec=nomen %f
+Icon=nomen
+Terminal=false
+Categories=System;FileTools;FileManager;
+Keywords=files;metadata;tags;exif;xmp;id3;
+StartupWMClass=nomen

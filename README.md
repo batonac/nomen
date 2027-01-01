@@ -6,7 +6,15 @@ window, [Turso](https://turso.tech) holds the index, and
 [exiftool-rs](https://crates.io/crates/exiftool-rs) reads and writes EXIF, IPTC,
 XMP, ID3 and PDF tags in-process. There is no web view, JavaScript or Perl.
 
-## Running
+## Installing
+
+With Nix, including a menu entry on Linux:
+
+```sh
+nix profile install github:batonac/nomen
+```
+
+## Developing
 
 ```sh
 nix develop            # or direnv; otherwise Rust 1.95+, pkg-config and fontconfig
@@ -70,7 +78,7 @@ To look at the running window without a display, build with
 `SLINT_EMIT_DEBUG_INFO=1 cargo run --features slint/mcp` and set
 `SLINT_BACKEND=headless SLINT_MCP_PORT=9315`.
 
-## Licensing
+## Licence
 
-exiftool-rs is GPL-3.0-or-later, so a distributed Nomen binary has to be offered
-under GPL-3.0-compatible terms. Slint can be used under the GPL as well.
+GPL-3.0-or-later; see [LICENSE](LICENSE). exiftool-rs is under the same licence,
+and Slint is used under its GPL-3.0 option.
