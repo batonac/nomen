@@ -4,7 +4,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use nomen::engine::Engine;
-use nomen::ui::{AppWindow, Controller};
+use nomen::ui::{AppWindow, Controller, FieldData, Info, ViewMode};
 use slint::platform::Key;
 use slint::{ComponentHandle, Model, SharedString};
 
@@ -25,10 +25,205 @@ fn press(window: &AppWindow, key: Key) {
     assert!(window.invoke_key(SharedString::from(key), false, false, false));
 }
 
+fn press_control(window: &AppWindow, key: &str) {
+    assert!(window.invoke_key(key.into(), true, false, false));
+}
+
 /// The text in the last column of a row.
 fn last_cell(window: &AppWindow, row: usize) -> String {
     let cells = window.get_rows().row_data(row).unwrap().cells;
     cells.row_data(cells.row_count() - 1).unwrap().to_string()
+}
+
+fn row_of(window: &AppWindow, name: &str) -> i32 {
+    let row = names(window).iter().position(|n| n == name);
+    i32::try_from(row.unwrap_or_else(|| panic!("{name} is not shown"))).unwrap()
+}
+
+fn click(window: &AppWindow, name: &str) {
+    window.invoke_row_pressed(row_of(window, name), 1, false, false, false);
+}
+
+/// A field of the sidebar and its index.
+fn field(window: &AppWindow, label: &str) -> Option<(i32, FieldData)> {
+    let fields = window.global::<Info>().get_fields();
+    let (i, field) = fields.iter().enumerate().find(|(_, f)| f.label == label)?;
+    Some((i32::try_from(i).unwrap(), field))
+}
+
+fn value(window: &AppWindow, label: &str) -> String {
+    field(window, label).map(|(_, f)| f.value.to_string()).unwrap_or_default()
+}
+
+async fn until_inspected(window: &AppWindow, name: &str) {
+    until(&format!("the sidebar shows {name}"), || {
+        window.global::<Info>().get_name() == name && field(window, "Title").is_some()
+    })
+    .await;
+}
+
+fn contains(file: &Path, text: &str) -> bool {
+    let bytes = std::fs::read(file).unwrap();
+    bytes.windows(text.len()).any(|w| w == text.as_bytes())
+}
+
+/// Files are described in the sidebar, whatever the view.
+async fn sidebar_scenario(window: &AppWindow, files: &Path) {
+    let info = window.global::<Info>();
+    click(window, "photo.jpg");
+    until_inspected(window, "photo.jpg").await;
+    until("there is a preview", || window.get_preview_image().size().width > 0).await;
+
+    // What is typed for one file must not end up in the next one, even if
+    // that is clicked without finishing first.
+    let (title, _) = field(window, "Title").unwrap();
+    info.invoke_draft(title, "Dunes".into());
+    click(window, "document.pdf");
+    until_inspected(window, "document.pdf").await;
+    until("the photo is written", || contains(&files.join("photo.jpg"), "Dunes")).await;
+    assert!(!contains(&files.join("document.pdf"), "Dunes"));
+    assert_eq!(value(window, "Title"), "");
+
+    // Something unacceptable is refused, and Escape forgets it.
+    let (rating, _) = field(window, "Rating").unwrap();
+    info.invoke_draft(rating, "9".into());
+    assert!(!info.invoke_commit(rating));
+    assert!(window.get_error().contains("rating"));
+    window.set_error("".into());
+    info.invoke_draft(title, "Never mind".into());
+    info.invoke_cancel();
+    assert!(info.invoke_commit(title));
+    assert_eq!(value(window, "Title"), "");
+
+    // Two kinds of files at once, one of which has to use a sidecar.
+    click(window, "photo.jpg");
+    let other = row_of(window, "plain.txt");
+    window.invoke_row_pressed(other, 1, true, false, false);
+    until("both are shown", || info.get_count() == 2).await;
+    assert!(field(window, "Title").unwrap().1.mixed);
+    info.invoke_draft(field(window, "Title").unwrap().0, "".into());
+    assert!(info.invoke_commit(0));
+    assert!(field(window, "Title").unwrap().1.mixed, "different values were wiped");
+    let (tags, _) = field(window, "Tags").unwrap();
+    info.invoke_draft(tags, "sea, sun".into());
+    assert!(info.invoke_commit(tags));
+    let chips = |window: &AppWindow| {
+        let chips = field(window, "Tags").unwrap().1.chips;
+        chips.iter().map(|c| c.text.to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(chips(window), ["sea", "sun"], "shown at once");
+    let sidecar = files.join("plain.txt.xmp");
+    until("both are written", || {
+        contains(&files.join("photo.jpg"), "sun") && sidecar.exists() && contains(&sidecar, "sun")
+    })
+    .await;
+    assert!(!names(window).contains(&"plain.txt.xmp".to_owned()), "sidecars are not listed");
+
+    // One undo takes back both.
+    press_control(window, "z");
+    until("the tags are gone", || chips(window).is_empty()).await;
+
+    // Fields of one's own, for files that have nowhere to put them too.
+    click(window, "plain.txt");
+    until_inspected(window, "plain.txt").await;
+    assert!(!info.invoke_add_field("nonsense".into()));
+    assert!(!info.invoke_add_field("Composite:Duration".into()));
+    window.set_error("".into());
+    assert!(info.invoke_add_field("user:project".into()));
+    assert!(field(window, "project").unwrap().1.removable);
+    info.invoke_remove_field(field(window, "project").unwrap().0);
+    assert!(field(window, "project").is_none());
+
+    // Renaming keeps the file selected.
+    info.invoke_draft(-1, "story.txt".into());
+    assert!(info.invoke_commit(-1));
+    until("it is renamed", || files.join("story.txt").exists()).await;
+    until_inspected(window, "story.txt").await;
+    until("the list follows", || {
+        usize::try_from(window.get_current_row()).is_ok_and(|i| names(window)[i] == "story.txt")
+    })
+    .await;
+    info.invoke_draft(-1, "plain.txt".into());
+    assert!(info.invoke_commit(-1));
+    until("it has its name back", || names(window).contains(&"plain.txt".to_owned())).await;
+    until_inspected(window, "plain.txt").await;
+
+    // Without a selection it is about the folder.
+    window.invoke_deselect();
+    until("the folder is shown", || info.get_name() == "files").await;
+    assert!(!info.get_can_rename());
+}
+
+/// The same files in each of the other views.
+async fn views_scenario(window: &AppWindow) {
+    assert_eq!(window.get_mode(), ViewMode::Icons, "the default");
+    until("there are thumbnails", || {
+        let photo = window.get_rows().row_data(row_of(window, "photo.jpg") as usize).unwrap();
+        photo.thumbnail.size().width > 0
+    })
+    .await;
+
+    // A list that folders can be expanded in.
+    press_control(window, "2");
+    assert_eq!(window.get_columns().row_count(), 3);
+    assert!(window.get_rows().row_data(0).unwrap().expandable);
+    click(window, "subfolder");
+    press(window, Key::RightArrow);
+    until("the folder is expanded", || names(window).len() == 6).await;
+    assert_eq!(names(window)[..2], ["subfolder", "nested.jpg"]);
+    let nested = window.get_rows().row_data(1).unwrap();
+    assert!(nested.depth == 1 && !nested.expandable);
+    press(window, Key::DownArrow);
+    assert_eq!(window.get_current_row(), 1);
+    press(window, Key::LeftArrow);
+    assert_eq!(window.get_current_row(), 0, "to the parent");
+    press(window, Key::DownArrow);
+    window.invoke_toggle_expanded(0);
+    assert_eq!(names(window).len(), 5);
+    assert_eq!(window.get_current_row(), 0, "not on a file that is hidden");
+
+    // Columns, with what is in the folder beside it.
+    press_control(window, "3");
+    click(window, "subfolder");
+    until("the folder can be looked into", || {
+        let peek = window.get_peek().row_data(0);
+        peek.is_some_and(|p| p.rows.iter().map(|r| r.name).eq(["nested.jpg"]))
+    })
+    .await;
+    press(window, Key::RightArrow);
+    until("it is entered", || names(window) == ["nested.jpg"]).await;
+    assert_eq!(window.get_current_row(), 0);
+    until("its parent is to the left", || {
+        let panes = window.get_ancestors();
+        let parent = panes.row_count().checked_sub(1).and_then(|i| panes.row_data(i));
+        parent.is_some_and(|p| {
+            usize::try_from(p.current)
+                .is_ok_and(|i| p.rows.row_data(i).unwrap().name == "subfolder")
+        })
+    })
+    .await;
+    press(window, Key::LeftArrow);
+    until("the parent is shown", || names(window).len() == 5).await;
+
+    // A gallery always has something to look at.
+    press_control(window, "4");
+    window.invoke_deselect();
+    press(window, Key::End);
+    press(window, Key::LeftArrow);
+    assert_eq!(names(window)[window.get_current_row() as usize], "photo.jpg");
+    until("there is a large picture", || window.get_preview_image().size().width > 0).await;
+
+    // Typing goes to a file, and Space looks at it.
+    press_control(window, "1");
+    for letter in ["p", "l"] {
+        window.invoke_key(letter.into(), false, false, false);
+    }
+    assert_eq!(names(window)[window.get_current_row() as usize], "plain.txt");
+    window.invoke_menu_look();
+    until("the text is shown", || window.get_quick_look() && !window.get_preview_text().is_empty())
+        .await;
+    press(window, Key::Escape);
+    assert!(!window.get_quick_look());
 }
 
 async fn scenario(window: AppWindow, files: &Path) {
@@ -37,6 +232,11 @@ async fn scenario(window: AppWindow, files: &Path) {
         names(&window),
         ["subfolder", "audio.mp3", "document.pdf", "photo.jpg", "plain.txt"]
     );
+
+    views_scenario(&window).await;
+    sidebar_scenario(&window, files).await;
+    press_control(&window, "5");
+    assert_eq!(window.get_mode(), ViewMode::Spreadsheet);
 
     // Add a column, edit a cell in it, and find the value in the file.
     assert!(!window.invoke_add_column("X".into(), "nonsense".into(), "text".into(), false));
@@ -122,7 +322,8 @@ fn the_window_works_end_to_end() {
 
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _guard = runtime.enter();
-    let (engine, events) = runtime.block_on(Engine::open(&dir.path().join("data"))).unwrap();
+    let (data, cache) = (dir.path().join("data"), dir.path().join("cache"));
+    let (engine, events) = runtime.block_on(Engine::open(&data, Some(cache))).unwrap();
     let window = AppWindow::new().unwrap();
     let folder = files.to_str().unwrap().to_owned();
     let _controller = Controller::start(window.clone_strong(), engine, events, Some(folder));

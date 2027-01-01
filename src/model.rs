@@ -300,6 +300,14 @@ pub struct TagWrite {
     pub is_list: bool,
 }
 
+/// A value, as typed by the user, for one field of one file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Edit {
+    pub path: String,
+    pub column: ColumnSpec,
+    pub input: String,
+}
+
 /// A saved set of columns.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct View {

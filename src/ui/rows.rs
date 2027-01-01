@@ -1,12 +1,13 @@
-//! The grid's row model. Rows are formatted when Slint asks for them, which
+//! The model of the files shown. Rows are formatted when Slint asks for them, which
 //! it only does for those in view, so large folders cost next to nothing.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 
 use slint::{Model, ModelNotify, ModelTracker, SharedString};
 
+use super::thumbnails::Thumbnails;
 use super::{RowData, strings};
 use crate::model::*;
 
@@ -47,6 +48,11 @@ pub struct RowModel {
     fields: RefCell<Vec<Field>>,
     types: RefCell<Vec<DataType>>,
     selection: RefCell<HashSet<String>>,
+    /// The open folder if others can be expanded inside it, and which are.
+    root: RefCell<Option<String>>,
+    expanded: RefCell<HashSet<String>>,
+    thumbnails: RefCell<Option<Rc<Thumbnails>>>,
+    show_thumbnails: Cell<bool>,
     notify: ModelNotify,
 }
 
@@ -57,6 +63,10 @@ impl RowModel {
             fields: RefCell::default(),
             types: RefCell::default(),
             selection: RefCell::default(),
+            root: RefCell::default(),
+            expanded: RefCell::default(),
+            thumbnails: RefCell::default(),
+            show_thumbnails: Cell::default(),
             notify: ModelNotify::default(),
         }
     }
@@ -82,19 +92,58 @@ impl RowModel {
         }
     }
 
-    /// The rows were replaced and used to be `old`.
-    pub fn update_from(&self, old: &[FileRow]) {
-        let changed: Option<Vec<usize>> = {
+    pub fn set_tree(&self, root: Option<String>, expanded: HashSet<String>) {
+        let before = self.expanded.replace(expanded);
+        self.root.replace(root);
+        let changed: Vec<usize> = {
+            let expanded = self.expanded.borrow();
+            let changed = |r: &FileRow| before.contains(&r.path) != expanded.contains(&r.path);
             let rows = self.rows.borrow();
-            let same_files = rows.len() == old.len()
-                && rows.iter().zip(old).all(|(new, old)| new.path == old.path);
-            same_files.then(|| (0..rows.len()).filter(|&i| rows[i] != old[i]).collect())
+            rows.iter().enumerate().filter(|(_, r)| changed(r)).map(|(i, _)| i).collect()
         };
-        // Updating rows in place keeps the scroll position and avoids flicker.
-        match changed {
-            Some(changed) => changed.into_iter().for_each(|i| self.notify.row_changed(i)),
-            None => self.notify.reset(),
+        changed.into_iter().for_each(|i| self.notify.row_changed(i));
+    }
+
+    pub fn set_thumbnails(&self, thumbnails: Rc<Thumbnails>) {
+        self.thumbnails.replace(Some(thumbnails));
+    }
+
+    /// Takes effect with the next update.
+    pub fn show_thumbnails(&self, show: bool) {
+        self.show_thumbnails.set(show);
+    }
+
+    /// Something about a single file changed that isn't in its row.
+    pub fn touch(&self, path: &str) {
+        let row = self.rows.borrow().iter().position(|r| r.path == path);
+        if let Some(row) = row {
+            self.notify.row_changed(row);
         }
+    }
+
+    /// The rows were replaced and used to be `old`. Only says what really
+    /// changed, which keeps the scroll position and avoids flicker.
+    pub fn update_from(&self, old: &[FileRow]) {
+        let (start, removed, added, changed) = {
+            let new = self.rows.borrow();
+            let same = |(a, b): &(&FileRow, &FileRow)| a.path == b.path;
+            let start = new.iter().zip(old).take_while(same).count();
+            let end =
+                new[start..].iter().rev().zip(old[start..].iter().rev()).take_while(same).count();
+            let (removed, added) = (old.len() - start - end, new.len() - start - end);
+            let before = (0..start).filter(|&i| new[i] != old[i]);
+            let after = (1..=end)
+                .filter(|i| new[new.len() - i] != old[old.len() - i])
+                .map(|i| new.len() - i);
+            (start, removed, added, before.chain(after).collect::<Vec<_>>())
+        };
+        if removed > 0 {
+            self.notify.row_removed(start, removed);
+        }
+        if added > 0 {
+            self.notify.row_added(start, added);
+        }
+        changed.into_iter().for_each(|i| self.notify.row_changed(i));
     }
 
     /// Anything about the rows but their number and order may have changed.
@@ -133,12 +182,23 @@ impl Model for RowModel {
     fn row_data(&self, index: usize) -> Option<RowData> {
         let rows = self.rows.borrow();
         let row = rows.get(index)?;
+        let root = self.root.borrow();
+        let inside = root.as_deref().and_then(|root| row.path.strip_prefix(root));
+        let depth = inside.map_or(0, |p| p.trim_start_matches('/').matches('/').count());
+        let thumbnails = self.thumbnails.borrow();
+        let thumbnails = thumbnails.as_ref().filter(|_| self.show_thumbnails.get());
         let cells: Vec<_> = self.fields.borrow().iter().map(|&f| self.cell(row, f)).collect();
         Some(RowData {
             name: row.filename.as_str().into(),
             kind: row.kind.as_str().into(),
             cells: strings(cells.iter().map(SharedString::as_str)),
             selected: self.selection.borrow().contains(&row.path),
+            thumbnail: thumbnails
+                .and_then(|t| t.get(&row.path, row.kind, row.mtime))
+                .unwrap_or_default(),
+            depth: super::to_int(depth),
+            expandable: root.is_some() && row.is_folder(),
+            expanded: self.expanded.borrow().contains(&row.path),
         })
     }
 
@@ -151,7 +211,7 @@ impl Model for RowModel {
     }
 }
 
-fn format_size(bytes: i64) -> String {
+pub fn format_size(bytes: i64) -> String {
     const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
     if bytes < 1024 {
         return format!("{bytes} B");
@@ -165,7 +225,7 @@ fn format_size(bytes: i64) -> String {
     format!("{value:.1} {}", UNITS[unit])
 }
 
-fn format_time(ms: i64) -> String {
+pub fn format_time(ms: i64) -> String {
     let Ok(time) = jiff::Timestamp::from_millisecond(ms) else { return String::new() };
     time.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%b %-d, %Y %H:%M").to_string()
 }

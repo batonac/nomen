@@ -1,7 +1,7 @@
 # Nomen
 
-A native desktop file manager that shows and edits file metadata like a
-spreadsheet. Written entirely in Rust: [Slint](https://slint.dev) draws the
+A native desktop file manager that shows and edits file metadata, in a sidebar
+next to the usual views or like a spreadsheet. Written entirely in Rust: [Slint](https://slint.dev) draws the
 window, [Turso](https://turso.tech) holds the index, and
 [exiftool-rs](https://crates.io/crates/exiftool-rs) reads and writes EXIF, IPTC,
 XMP, ID3 and PDF tags in-process. There is no web view, JavaScript or Perl.
@@ -27,15 +27,40 @@ set `NOMEN_DATA_DIR` to use another place, for example while developing.
 
 ## Using it
 
+There are five views: **Icons**, **List** with folders that expand in place,
+**Columns**, **Gallery** and **Spreadsheet**. In all of them the sidebar shows a
+preview of the selected file and its metadata, which can be edited right there.
+
 | Key | |
 | --- | --- |
+| Ctrl+1 to Ctrl+5 | Icons, List, Columns, Gallery, Spreadsheet |
 | Arrows, Home, End, Page Up/Down | Move; with Shift, select a range |
-| Enter, or double-click on the icon | Open |
-| F2, or double-click | Edit the cell; Enter and Tab save and move on, Esc cancels |
+| Left, Right | Collapse or expand a folder in the list; leave or enter it in columns |
+| A letter or more | Go to the file with that name |
+| Enter, or double-click | Open (in the spreadsheet, double-click on the icon) |
+| Space | Quick Look: a preview as large as the window |
+| F2 | Rename, or edit the cell in the spreadsheet |
+| F11, Ctrl+I | Show or hide the sidebar; go to its first field |
 | Backspace, Alt+Left | Parent folder |
 | F6, Ctrl+L | Type a path |
 | Ctrl+F | Search names and metadata |
 | Ctrl+A, Ctrl+Z, Delete, F5 | Select all, undo the last edit, move to trash, reload |
+
+### In the sidebar
+
+- There is nothing to open or confirm. Enter, Tab or a click elsewhere saves a
+  field, Esc puts it back, and Ctrl+Z among the files undoes the edit.
+- Page Down and Page Up save and go to the next or previous file while staying
+  in the same field, for going through a folder quickly.
+- With several files selected, an edit applies to all of them. Tags are added to
+  and removed from what each file has already.
+- The fields depend on the kind of file, and Nomen picks the tag that other
+  programs read: an artist goes into ID3 in an MP3 and into XMP in a photo.
+  Formats that can't hold metadata get a sidecar file, `<file>.xmp`.
+- **Add a field** keeps a tag of your choice in the sidebar for good. So does
+  clicking a blue name under **All metadata**.
+
+### In the spreadsheet
 
 - **Columns** adds a preset or any tag, such as `XMP:Title`, `EXIF:Model` or
   `user:project`. Each folder remembers its columns. Right-click a column's
@@ -46,8 +71,8 @@ set `NOMEN_DATA_DIR` to use another place, for example while developing.
   folders that have been visited. **Index Subfolders** covers everything below
   the current one.
 
-Values are written into the files themselves. Where a format has no room for a
-tag Nomen says so; tick *Sidecar file* when adding an XMP column to keep it in
+Values are written into the files themselves. Where a format has no room for the
+tag of a column Nomen says so; tick *Sidecar file* when adding an XMP column to keep it in
 `<file>.xmp` instead. `user:` columns are stored as extended attributes named
 `user.nomen.*`.
 
@@ -60,6 +85,8 @@ tag Nomen says so; tick *Sidecar file* when adding an XMP column to keep it in
 | `src/engine.rs` | Everything the app can do, without a UI |
 | `src/index/` | Background indexing, folder watching, and writing edits to files |
 | `src/db.rs` | The index: schema, queries, search |
+| `src/fields.rs` | Which fields the sidebar offers, and the tag for each |
+| `src/preview.rs` | Thumbnails and larger previews |
 | `src/metadata.rs` | Embedded tags, sidecars and extended attributes |
 
 The database runs in Turso's MVCC mode. Indexers, the file writer and the UI
@@ -73,6 +100,10 @@ Two consequences to know about:
   does not build with full-text search. Everything in the index except columns,
   views and settings can be rebuilt from the files.
 - SQLite tools cannot open a database in MVCC mode. Use Turso's own shell.
+
+Thumbnails are shared with other programs through the desktop's own cache in
+`~/.cache/thumbnails`. Videos have one if another program made it, or if the
+file contains a cover.
 
 To look at the running window without a display, build with
 `SLINT_EMIT_DEBUG_INFO=1 cargo run --features slint/mcp` and set

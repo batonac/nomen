@@ -16,19 +16,30 @@ pub struct Written {
     pub errors: Vec<String>,
 }
 
+/// Held while files are written to or moved, never both at once: a file that
+/// moved halfway through would leave its sidecar behind. Counts the moves.
+pub type Moves = tokio::sync::Mutex<u64>;
+
 /// Write everything in the queue, one file at a time, reporting on each.
 /// Returns once the queue is empty.
 pub async fn drain(
     db: &Db,
     metadata: &Arc<Metadata>,
+    moves: &Moves,
     mut report: impl FnMut(Written),
 ) -> anyhow::Result<()> {
     loop {
+        let listed_at = *moves.lock().await;
         let pending = db.pending_writes().await?;
         if pending.is_empty() {
             return Ok(());
         }
         for group in group_by_file(pending) {
+            let moved = moves.lock().await;
+            if *moved != listed_at {
+                // The paths may be out of date.
+                break;
+            }
             report(write_group(db, metadata, group).await?);
         }
     }

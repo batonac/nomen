@@ -26,7 +26,7 @@ No operation that the user perceives as "navigation" — folder traversal, row r
 
 ### II.3 — Simplicity of Interaction
 
-The interaction model has exactly two states: **row selection** (file manager mode) and **cell editing** (spreadsheet mode). Single-click enters row selection. Double-click or F2 enters cell editing on the focused cell. The leftmost column (icon/thumbnail) is navigation-only: double-click traverses folders or opens files. This model is never compromised by feature additions.
+The spreadsheet has exactly two states: **row selection** (file manager mode) and **cell editing** (spreadsheet mode). Single-click enters row selection. Double-click or F2 enters cell editing on the focused cell. The leftmost column (icon/thumbnail) is navigation-only: double-click traverses folders or opens files. This model is never compromised by feature additions. The other views select and open files as any file manager does; in all of them the metadata of the selection is edited in the sidebar, without a mode to enter or leave.
 
 ### II.4 — Write Safety
 
@@ -105,6 +105,8 @@ Write-back failures surface as non-blocking notifications, never silent data los
 
 -   Folder navigation (breadcrumb, keyboard shortcuts)
 -   File grid with frozen icon column, sortable/resizable metadata columns
+-   Icon, list, column and gallery views
+-   Sidebar with a preview and editable metadata
 -   EXIF, IPTC, XMP, ID3, xattr read and write
 -   Inline cell editing with F2/double-click
 -   Bulk edit via fill handle
@@ -122,7 +124,6 @@ Write-back failures surface as non-blocking notifications, never silent data los
 -   Vector similarity search (v2)
 -   Plugin system
 -   Mobile or web versions
--   Preview pane (v1.1)
 
 * * *
 
@@ -140,3 +141,4 @@ Amendments to this constitution require:
 | --- | --- | --- | --- |
 | 1.0 | 2026-03-31 | Initial constitution | Greenfield project inception |
 | 1.1 | 2027-01-01 | Native Rust stack: Slint, exiftool-rs and Turso MVCC/FTS replace the web view, TypeScript and the ExifTool daemon (II.2, II.4, II.5, III.1–III.3, III.5, IV) | One language and one process, no Perl or WebKit to ship, and no write lock between indexing and editing. Principle II.2 is unchanged and II.4 is stricter. II.5 is weaker in one way: SQLite tools cannot open an index in MVCC mode. |
+| 1.2 | 2027-01-01 | Icon, list, column and gallery views, and a sidebar with a preview and editable metadata (II.3, IV) | Nomen is to be a file manager for every day, not only for cataloguing. II.2 holds: previews are made in the background. The spreadsheet's own model in II.3 is unchanged, and Article III is not affected. |

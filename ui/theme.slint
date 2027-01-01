@@ -58,6 +58,32 @@ export component ToolButton {
     touch := TouchArea { }
 }
 
+// One of several choices, or something that can be on or off.
+export component ToggleButton inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> checked;
+    callback clicked <=> touch.clicked;
+
+    width: 30px;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { touch.clicked(); }
+    Rectangle {
+        height: min(26px, parent.height);
+        border-radius: 4px;
+        background: root.checked ? Theme.selection : touch.has-hover ? Theme.border : transparent;
+    }
+    Image {
+        width: 16px;
+        source: root.icon;
+        colorize: root.checked ? Theme.accent : Theme.text;
+    }
+    touch := TouchArea { }
+}
+
 // A strip across the window, such as a message or a small form.
 export component Bar inherits Rectangle {
     background: Theme.surface;

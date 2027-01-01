@@ -30,7 +30,7 @@ impl App {
         let dir = tempfile::tempdir().unwrap();
         let files = dir.path().join("files");
         copy_fixtures(&files);
-        let (engine, events) = Engine::open(&dir.path().join("data")).await.unwrap();
+        let (engine, events) = Engine::open(&dir.path().join("data"), None).await.unwrap();
         Self { engine, events, folder: files.to_str().unwrap().into(), _dir: dir }
     }
 
@@ -141,6 +141,25 @@ async fn impossible_edits_are_reported_and_reverted() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn renaming_waits_for_edits_being_written() {
+    let mut app = App::start().await;
+    app.open_and_index().await;
+    let title = ColumnSpec::from_tag("", "XMP:Title", DataType::Text, true).unwrap();
+    let mut path = app.path("plain.txt");
+    for i in 0..30 {
+        app.engine.edit(vec![path.clone()], &title, &format!("Title {i}")).await.unwrap();
+        // At a different point of the write each time.
+        sleep(Duration::from_millis(i % 6)).await;
+        path = app.engine.rename(&path, &format!("name {i}.txt")).await.unwrap();
+    }
+    app.engine.settle().await.unwrap();
+    assert_eq!(on_disk(&path, "Title").as_deref(), Some("Title 29"));
+    let count = fs::read_dir(&app.folder).unwrap().flatten();
+    let sidecars = count.filter(|e| e.path().extension().is_some_and(|e| e == "xmp")).count();
+    assert_eq!(sidecars, 1, "one was left behind");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn unfinished_edits_resume_after_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let files = dir.path().join("files");
@@ -151,9 +170,9 @@ async fn unfinished_edits_resume_after_a_restart() {
         let db = nomen::db::Db::open(&dir.path().join("data")).await.unwrap();
         let column = ColumnSpec::from_tag("", "XMP:Title", DataType::Text, false).unwrap();
         let file = nomen::index::stat(&path).unwrap();
-        db.queue_edit(&[file], &column, Some("Survivor")).await.unwrap();
+        db.queue_edits(&[(file, column.clone(), Some("Survivor".into()))]).await.unwrap();
     }
-    let (engine, _events) = Engine::open(&dir.path().join("data")).await.unwrap();
+    let (engine, _events) = Engine::open(&dir.path().join("data"), None).await.unwrap();
     engine.settle().await.unwrap();
     assert_eq!(on_disk(path.to_str().unwrap(), "Title").as_deref(), Some("Survivor"));
 }

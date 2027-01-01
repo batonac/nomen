@@ -2,11 +2,15 @@
 //! state the window shows; slow work goes to the [`Engine`] on Tokio's
 //! threads and comes back through [`Controller::spawn`].
 
+mod inspector;
 mod rows;
+mod sidebar;
+mod thumbnails;
+mod views;
 
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -19,13 +23,15 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use crate::engine::{Engine, Event, Listing};
 use crate::model::*;
 use crate::presets::PRESETS;
+use inspector::Inspector;
 use rows::{Field, RowModel};
+use thumbnails::Thumbnails;
 
 mod generated {
     #![allow(clippy::all, clippy::pedantic)]
     slint::include_modules!();
 }
-pub use generated::AppWindow;
+pub use generated::{AppWindow, FieldData, Info, ViewMode};
 use generated::{ColumnData, RowData, Segment};
 
 const LAST_FOLDER: &str = "last_folder";
@@ -40,8 +46,10 @@ pub fn run(engine: Engine, events: UnboundedReceiver<Event>, folder: Option<Stri
     let window = AppWindow::new().context("Cannot create the window")?;
     // Lets desktops match the window to assets/nomen.desktop and its icon.
     slint::set_xdg_app_id("nomen").context("Cannot set the application ID")?;
-    let _controller = Controller::start(window.clone_strong(), engine, events, folder);
-    window.run().context("The user interface failed")
+    let controller = Controller::start(window.clone_strong(), engine, events, folder);
+    let result = window.run().context("The user interface failed");
+    controller.finish();
+    result
 }
 
 /// Something that needs the user's consent.
@@ -61,6 +69,8 @@ struct State {
     /// unsorted, with the best match first.
     sort: Option<(Field, bool)>,
     selection: HashSet<String>,
+    /// Folders whose contents are shown below them.
+    expanded: HashSet<String>,
     /// Where a range selection started.
     anchor: usize,
     searching: bool,
@@ -80,9 +90,32 @@ pub struct Controller {
     refreshing: Cell<bool>,
     /// Counts edits, to recognise a refresh that predates one.
     edits: Cell<u64>,
+    /// How many changes are under way.
+    changing: Cell<usize>,
     refresh_timer: Timer,
     search_timer: Timer,
     save_timer: Timer,
+    settings_timer: Timer,
+    /// Select the first file of the folder that is being opened.
+    enter_first: Cell<bool>,
+    typed: RefCell<String>,
+    typing_timer: Timer,
+
+    thumbnails: Rc<Thumbnails>,
+    /// The file in the preview, its time of modification, and the size.
+    previewed: RefCell<Option<(String, i64, u32)>>,
+    preview_timer: Timer,
+
+    /// The files and fields that the sidebar shows, which can lag behind the
+    /// selection for a moment.
+    inspector: RefCell<Inspector>,
+    draft: RefCell<Option<sidebar::Draft>>,
+    own_fields: RefCell<Vec<ColumnSpec>>,
+    inspecting: Cell<bool>,
+    inspect_again: Cell<bool>,
+    inspect_timer: Timer,
+    /// Going from file to file within a field of the sidebar.
+    stepping: Cell<bool>,
 }
 
 impl Controller {
@@ -98,6 +131,15 @@ impl Controller {
         window.set_presets(strings(PRESETS.iter().map(|p| p.name)));
         window.set_data_types(strings(DataType::ALL.iter().map(|t| t.as_str())));
 
+        window.set_sort_fields(strings(views::SORT_FIELDS.iter().map(|f| f.title())));
+        let weak = Rc::downgrade(&model);
+        let thumbnails = Thumbnails::new(engine.clone(), move |path| {
+            if let Some(model) = weak.upgrade() {
+                model.touch(path);
+            }
+        });
+        model.set_thumbnails(Rc::clone(&thumbnails));
+
         let this = Rc::new(Self {
             window,
             engine,
@@ -108,6 +150,7 @@ impl Controller {
                 widths: serde_json::Map::new(),
                 sort: Some((Field::Name, false)),
                 selection: HashSet::new(),
+                expanded: HashSet::new(),
                 anchor: 0,
                 searching: false,
                 question: None,
@@ -117,9 +160,24 @@ impl Controller {
             stale: Cell::new(false),
             refreshing: Cell::new(false),
             edits: Cell::new(0),
+            changing: Cell::new(0),
             refresh_timer: Timer::default(),
             search_timer: Timer::default(),
             save_timer: Timer::default(),
+            settings_timer: Timer::default(),
+            enter_first: Cell::default(),
+            typed: RefCell::default(),
+            typing_timer: Timer::default(),
+            thumbnails,
+            previewed: RefCell::default(),
+            preview_timer: Timer::default(),
+            inspector: RefCell::default(),
+            draft: RefCell::default(),
+            own_fields: RefCell::default(),
+            inspecting: Cell::default(),
+            inspect_again: Cell::default(),
+            inspect_timer: Timer::default(),
+            stepping: Cell::default(),
         });
         this.connect();
         this.listen(events);
@@ -131,8 +189,19 @@ impl Controller {
     /// Open the folder asked for on the command line, or else the last one.
     fn restore(self: &Rc<Self>, folder: Option<String>) {
         let db = self.engine.db().clone();
-        let load = async move { (db.setting(COLUMN_WIDTHS).await, db.setting(LAST_FOLDER).await) };
-        self.spawn(load, move |this, (widths, last)| {
+        let load = async move {
+            let (widths, last) = (db.setting(COLUMN_WIDTHS).await, db.setting(LAST_FOLDER).await);
+            let view = db.setting(views::VIEW_SETTINGS).await;
+            (widths, last, view, db.setting(sidebar::SIDEBAR_FIELDS).await)
+        };
+        self.spawn(load, move |this, (widths, last, view, fields)| {
+            if let Ok(Some(view)) = view {
+                this.restore_view_settings(&view);
+            }
+            if let Ok(Some(fields)) = fields {
+                this.restore_own_fields(&fields);
+            }
+            this.sync_mode();
             if let Ok(Some(widths)) = widths {
                 this.state.borrow_mut().widths = serde_json::from_str(&widths).unwrap_or_default();
             }
@@ -148,6 +217,13 @@ impl Controller {
         // Callbacks are stored in the window, which the controller owns, so
         // they hold weak references to avoid keeping each other alive.
         macro_rules! on {
+            ($global:ident, $register:ident, |$this:ident $(, $arg:ident)*| $body:expr) => {{
+                let weak = Rc::downgrade(self);
+                self.window.global::<$global>().$register(move |$($arg),*| {
+                    let Some($this) = weak.upgrade() else { return Default::default() };
+                    $body
+                });
+            }};
             ($register:ident, |$this:ident $(, $arg:ident)*| $body:expr) => {{
                 let weak = Rc::downgrade(self);
                 self.window.$register(move |$($arg),*| {
@@ -174,7 +250,28 @@ impl Controller {
         on!(on_remove_column, |this, column| this.remove_column(column));
         on!(on_column_at, |this, x| this.column_at(x));
 
+        on!(on_set_mode, |this, mode| this.set_mode(mode));
+        on!(on_deselect, |this| this.deselect());
+        on!(on_toggle_expanded, |this, row| this.toggle_expanded(row));
+        on!(on_sort_by, |this, index| this.sort_by_menu(index));
+        on!(on_resize_icons, |this, size| this.resize_icons(size));
+        on!(on_choose, |this, path| this.choose(&path));
+        on!(on_toggle_quick_look, |this| this.toggle_quick_look());
+        on!(on_toggle_sidebar, |this| this.toggle_sidebar());
+        on!(on_resize_sidebar, |this, width| this.resize_sidebar(width));
+
+        on!(Info, on_draft, |this, line, text| this.draft(line, &text));
+        on!(Info, on_commit, |this, _line| this.commit_draft());
+        on!(Info, on_cancel, |this| this.cancel_draft());
+        on!(Info, on_set, |this, line, value| this.set_field(line, &value));
+        on!(Info, on_remove_chip, |this, line, tag| this.remove_chip(line, &tag));
+        on!(Info, on_add_field, |this, tag| this.add_field(&tag));
+        on!(Info, on_remove_field, |this, line| this.remove_field(line));
+        on!(Info, on_step, |this, by| this.step(by));
+        on!(Info, on_leave, |this| this.window.invoke_focus_grid());
+
         on!(on_menu_open, |this| this.open_current());
+        on!(on_menu_look, |this| this.toggle_quick_look());
         on!(on_menu_edit, |this| this.begin_edit());
         on!(on_menu_rename, |this| this.begin_rename());
         on!(on_menu_fill, |this| this.ask_to_fill_selection());
@@ -255,7 +352,7 @@ impl Controller {
         match event {
             Event::FolderChanged(folder) => {
                 let state = self.state.borrow();
-                if state.searching || folder == state.folder {
+                if state.searching || folder == state.folder || state.expanded.contains(&folder) {
                     drop(state);
                     self.refresh_soon();
                 }
@@ -303,11 +400,25 @@ impl Controller {
     fn navigate(self: &Rc<Self>, folder: String, select: Option<String>) {
         let request = self.next_request();
         self.window.set_error(SharedString::new());
+        self.commit_draft();
         let engine = self.engine.clone();
-        let work = async move { engine.open_folder(&folder).await };
-        self.attempt(work, move |this, listing| {
+        let panes = self.window.get_mode() == ViewMode::Columns;
+        let panes = panes.then(|| self.ancestors_work(&folder));
+        let work = async move {
+            let listing = engine.open_folder(&folder).await?;
+            // Together, so that the panes don't change one after the other.
+            let ancestors = match panes {
+                Some(panes) => Some(panes.await),
+                None => None,
+            };
+            Ok::<_, anyhow::Error>((listing, ancestors))
+        };
+        self.attempt(work, move |this, (listing, ancestors)| {
             if this.request.get() == request {
                 this.show_folder(listing, select);
+                if let Some(ancestors) = ancestors {
+                    this.show_ancestors(ancestors);
+                }
             }
         });
     }
@@ -332,6 +443,7 @@ impl Controller {
             state.folder = listing.folder.clone();
             state.searching = false;
             state.selection.clear();
+            state.expanded.clear();
             // Another folder's metadata columns may be different ones.
             if matches!(state.sort, None | Some((Field::Custom(_) | Field::Folder, _))) {
                 state.sort = Some((Field::Name, false));
@@ -339,12 +451,18 @@ impl Controller {
         }
         window.set_current_column(1);
         window.set_current_row(-1);
+        window.set_quick_look(false);
+        window.set_peek(ModelRc::default());
+        self.sync_expanded();
         self.set_columns(listing.columns);
         self.show_rows(listing.rows);
 
         let start = select
             .and_then(|path| self.state.borrow().rows.borrow().iter().position(|r| r.path == path));
-        match start {
+        // The gallery is for looking at something.
+        let first = self.enter_first.take() || window.get_mode() == ViewMode::Gallery;
+        let any = !self.state.borrow().rows.borrow().is_empty();
+        match start.or((first && any).then_some(0)) {
             Some(row) => self.select_only(row),
             None => window.invoke_scroll_to_top(),
         }
@@ -354,9 +472,18 @@ impl Controller {
 
     /// Put `rows` in the grid in the current order, keeping the current row
     /// and selection on the same files.
-    fn show_rows(&self, mut rows: Vec<FileRow>) {
+    fn show_rows(self: &Rc<Self>, mut rows: Vec<FileRow>) {
         let mut state = self.state.borrow_mut();
-        sort_rows(&mut rows, state.sort, &state.columns);
+        if state.expanded.is_empty() || state.searching {
+            sort_rows(&mut rows, state.sort, &state.columns);
+            if !state.searching {
+                // What was in folders that are collapsed by now.
+                let folder = state.folder.as_str();
+                rows.retain(|r| crate::db::split_path(&r.path).0 == folder);
+            }
+        } else {
+            rows = sort_tree(rows, &state.folder, &state.expanded, state.sort, &state.columns);
+        }
 
         let old = state.rows.replace(rows);
         let current = usize::try_from(self.window.get_current_row()).ok();
@@ -372,8 +499,10 @@ impl Controller {
         drop(state);
 
         self.window.set_current_row(current.map_or(-1, to_int));
-        self.sync_selection();
         self.model.update_from(&old);
+        self.sync_selection();
+        // The files may have changed even if the selection didn't.
+        self.inspect_soon();
     }
 
     /// Bring the grid up to date with the index, unless the user is in the
@@ -405,11 +534,17 @@ impl Controller {
         let search = searching.then(|| self.search_work());
         let engine = self.engine.clone();
         let columns = self.state.borrow().columns.clone();
+        let expanded = self.state.borrow().expanded.clone();
+        let asked_for = columns.clone();
         let work = async move {
             if let Some(search) = search {
                 return search.await.map(Some);
             }
-            let listing = engine.list(&folder).await?;
+            let mut listing = engine.list(&folder).await?;
+            for folder in &expanded {
+                // It may be gone, and then its parent's listing says so.
+                listing.rows.extend(engine.contents(folder, &columns).await.unwrap_or_default());
+            }
             // If the columns are just being changed the values don't line up
             // with those on screen, and it takes another try.
             Ok((listing.columns == columns).then_some(listing.rows))
@@ -417,7 +552,10 @@ impl Controller {
         self.spawn(work, move |this, rows: Result<Option<Vec<FileRow>>>| {
             this.refreshing.set(false);
             // An edit made since this refresh began would vanish from view.
-            let outdated = this.edits.get() != edits || this.window.get_editing();
+            // Likewise, its rows would not fit columns chosen since.
+            let outdated = this.is_outdated(edits)
+                || this.window.get_editing()
+                || this.state.borrow().columns != asked_for;
             if this.request.get() == request {
                 match rows {
                     Ok(Some(rows)) if !outdated => this.show_rows(rows),
@@ -470,8 +608,14 @@ impl Controller {
             return;
         }
         let request = self.next_request();
+        let columns = self.state.borrow().columns.clone();
         self.attempt(self.search_work(), move |this, rows| {
             if this.request.get() != request {
+                return;
+            }
+            if this.state.borrow().columns != columns {
+                // The results would not fit the columns chosen since.
+                this.search();
                 return;
             }
             {
@@ -479,7 +623,10 @@ impl Controller {
                 state.searching = true;
                 state.sort = None;
                 state.selection.clear();
+                state.expanded.drain().for_each(|folder| this.engine.collapse(&folder));
             }
+            this.sync_expanded();
+            this.window.set_ancestors(ModelRc::default());
             this.window.set_editing(false);
             this.window.set_current_row(-1);
             this.sync_columns();
@@ -525,7 +672,7 @@ impl Controller {
         let Ok(index) = usize::try_from(row) else { return };
         let Some(path) = self.path_at(index) else { return };
         self.window.set_current_row(row);
-        self.window.set_current_column(column);
+        self.window.set_current_column(if self.is_spreadsheet() { column } else { 1 });
         if secondary && self.state.borrow().selection.contains(&path) {
             // A menu for the whole selection.
         } else if extend {
@@ -546,7 +693,7 @@ impl Controller {
         self.state.borrow().rows.borrow().get(row).map(|r| r.path.clone())
     }
 
-    fn select_only(&self, row: usize) {
+    fn select_only(self: &Rc<Self>, row: usize) {
         let Some(path) = self.path_at(row) else { return };
         {
             let mut state = self.state.borrow_mut();
@@ -572,7 +719,7 @@ impl Controller {
         state.selection = paths;
     }
 
-    fn sync_selection(&self) {
+    fn sync_selection(self: &Rc<Self>) {
         let state = self.state.borrow();
         self.model.select(&state.selection);
         let count = state.rows.borrow().len();
@@ -588,6 +735,8 @@ impl Controller {
             n => format!(", {n} selected"),
         };
         self.window.set_status(format!("{more}{count} {kind}{selected}").into());
+        drop(state);
+        self.selection_changed();
     }
 
     /// The selected files in the order shown, and nothing if none are.
@@ -602,7 +751,7 @@ impl Controller {
         self.state.borrow().rows.borrow().get(row).cloned()
     }
 
-    fn move_by(&self, rows: i32, columns: i32, extend: bool) {
+    fn move_by(self: &Rc<Self>, rows: i32, columns: i32, extend: bool) {
         let count = self.state.borrow().rows.borrow().len();
         if count == 0 {
             return;
@@ -645,9 +794,18 @@ impl Controller {
                 }
                 "f" => window.invoke_focus_search(),
                 "l" => window.set_editing_path(true),
+                "i" => {
+                    if !window.get_sidebar_open() {
+                        self.toggle_sidebar();
+                    }
+                    window.invoke_focus_sidebar();
+                }
                 "r" => self.reload(),
                 "z" => self.undo(),
-                _ => return false,
+                key => match Self::mode_for_key(key) {
+                    Some(mode) => self.set_mode(mode),
+                    None => return false,
+                },
             }
             return true;
         }
@@ -659,10 +817,11 @@ impl Controller {
             return false;
         }
         let page = window.get_rows_per_page();
+        let sideways = matches!(window.get_mode(), ViewMode::Icons | ViewMode::Gallery);
         if is(Key::UpArrow) {
-            self.move_by(-1, 0, shift);
+            self.move_lines(-1, shift);
         } else if is(Key::DownArrow) {
-            self.move_by(1, 0, shift);
+            self.move_lines(1, shift);
         } else if is(Key::PageUp) {
             self.move_by(-page, 0, shift);
         } else if is(Key::PageDown) {
@@ -671,10 +830,16 @@ impl Controller {
             self.move_by(i32::MIN, 0, shift);
         } else if is(Key::End) {
             self.move_by(i32::MAX, 0, shift);
-        } else if is(Key::LeftArrow) {
-            self.move_by(0, -1, shift);
-        } else if is(Key::RightArrow) {
-            self.move_by(0, 1, shift);
+        } else if is(Key::LeftArrow) || is(Key::RightArrow) {
+            let right = is(Key::RightArrow);
+            let by = if right { 1 } else { -1 };
+            if sideways {
+                self.move_by(by, 0, shift);
+            } else if self.is_spreadsheet() {
+                self.move_by(0, by, shift);
+            } else {
+                self.step_sideways(right);
+            }
         } else if is(Key::Return) {
             self.open_current();
         } else if is(Key::Backspace) {
@@ -687,10 +852,14 @@ impl Controller {
             self.reload();
         } else if is(Key::F6) {
             window.set_editing_path(true);
+        } else if is(Key::F11) {
+            self.toggle_sidebar();
         } else if is(Key::Escape) {
             self.escape();
+        } else if text == " " && !self.is_typing() {
+            self.toggle_quick_look();
         } else {
-            return false;
+            return self.type_ahead(text);
         }
         true
     }
@@ -699,6 +868,8 @@ impl Controller {
         let window = &self.window;
         if self.state.borrow().question.is_some() {
             self.dismiss();
+        } else if window.get_quick_look() {
+            self.toggle_quick_look();
         } else if !window.get_query().is_empty() {
             self.end_search();
         } else if !window.get_error().is_empty() {
@@ -706,10 +877,18 @@ impl Controller {
         } else {
             window.set_show_column_form(false);
             window.set_show_view_form(false);
-            self.state.borrow_mut().selection.clear();
-            self.sync_selection();
+            self.deselect();
         }
         window.invoke_focus_grid();
+    }
+
+    fn deselect(self: &Rc<Self>) {
+        if self.window.get_editing() {
+            self.commit_edit(0, 0);
+        }
+        self.state.borrow_mut().selection.clear();
+        self.sync_selection();
+        self.window.invoke_focus_grid();
     }
 
     fn reload(self: &Rc<Self>) {
@@ -730,7 +909,7 @@ impl Controller {
     fn activate(self: &Rc<Self>, row: i32, column: i32) {
         self.window.set_current_row(row);
         self.window.set_current_column(column);
-        if column == 0 { self.open_current() } else { self.begin_edit() }
+        if column == 0 || !self.is_spreadsheet() { self.open_current() } else { self.begin_edit() }
     }
 
     fn open_current(self: &Rc<Self>) {
@@ -761,6 +940,13 @@ impl Controller {
         if self.window.get_current_column() == 0 {
             self.window.set_current_column(1);
         }
+        // Of a file's name, most often only the part before the dot changes.
+        let stem = match self.current_field() {
+            Some(Field::Name) if !row.is_folder() => row.filename.rfind('.').filter(|i| *i > 0),
+            _ => None,
+        };
+        self.window.set_edit_select(stem.map_or(-1, to_int));
+        self.window.set_quick_look(false);
         let text = match self.current_field() {
             Some(Field::Name) => row.filename,
             Some(Field::Custom(i)) => row.values[i].clone().unwrap_or_default(),
@@ -789,12 +975,7 @@ impl Controller {
         self.end_edit();
         match (row, field) {
             (Some(row), Some(Field::Name)) if input != row.filename => {
-                let engine = self.engine.clone();
-                let work = async move { engine.rename(&row.path, &input).await };
-                self.attempt(work, |this, new| {
-                    this.state.borrow_mut().selection = HashSet::from([new]);
-                    this.refresh_soon();
-                });
+                self.rename(row.path, input);
                 return;
             }
             (Some(row), Some(Field::Custom(i)))
@@ -807,9 +988,67 @@ impl Controller {
             }
             _ => {}
         }
-        if (rows, columns) != (0, 0) {
+        if (rows, columns) != (0, 0) && self.is_spreadsheet() {
             self.move_by(rows, columns, false);
         }
+    }
+
+    fn rename(self: &Rc<Self>, path: String, name: String) {
+        let engine = self.engine.clone();
+        let old = path.clone();
+        let was_selected = self.state.borrow().selection.contains(&path);
+        let was_current = self.current().is_some_and(|r| r.path == path);
+        self.change(async move { engine.rename(&path, &name).await }, move |this, new| {
+            let row = {
+                let mut state = this.state.borrow_mut();
+                // Unless the user went on to something else. A listing with
+                // the new name may have come first and emptied the selection.
+                let untouched = state.selection.remove(&old) || state.selection.is_empty();
+                if was_selected && untouched {
+                    state.selection.insert(new.clone());
+                }
+                let mut rows = state.rows.borrow_mut();
+                if let Some(row) = rows.iter_mut().find(|r| r.path == old) {
+                    crate::db::split_path(&new).1.clone_into(&mut row.filename);
+                    row.path.clone_from(&new);
+                }
+                rows.iter().position(|r| r.path == new)
+            };
+            if was_current && this.window.get_current_row() < 0 {
+                this.window.set_current_row(row.map_or(-1, to_int));
+            }
+            this.model.touch(&new);
+            this.sync_selection();
+        });
+    }
+
+    /// Like [`Self::attempt`] for work that changes files. What is read from
+    /// the index meanwhile may or may not have the change, so it isn't shown.
+    fn change<T: Send + 'static>(
+        self: &Rc<Self>,
+        work: impl Future<Output = Result<T>> + Send + 'static,
+        then: impl FnOnce(&Rc<Self>, T) + 'static,
+    ) {
+        self.changing.set(self.changing.get() + 1);
+        // On its own, so that even a crash is reported back here.
+        let task = tokio::spawn(work);
+        let work = async move { task.await.unwrap_or_else(|e| Err(e.into())) };
+        self.spawn(work, |this, result| {
+            this.changing.set(this.changing.get() - 1);
+            this.edits.set(this.edits.get() + 1);
+            match result {
+                Ok(value) => then(this, value),
+                Err(e) => this.fail(format!("{e:#}")),
+            }
+            this.refresh_soon();
+            this.inspect_soon();
+        });
+    }
+
+    /// Whether the files have been changed from here since `edits` was noted,
+    /// or are just being changed.
+    fn is_outdated(&self, edits: u64) -> bool {
+        self.changing.get() > 0 || self.edits.get() != edits
     }
 
     /// Set column `i` of `paths`, in the grid straight away and in the files
@@ -831,23 +1070,19 @@ impl Controller {
             }
         }
         self.model.refresh();
-        self.edits.set(self.edits.get() + 1);
         let (engine, column) = (self.engine.clone(), column.spec.clone());
-        self.attempt(async move { engine.edit(paths, &column, &input).await }, |this, ()| {
-            this.refresh_soon();
-        });
+        self.change(async move { engine.edit(paths, &column, &input).await }, |_, ()| {});
         true
     }
 
     fn undo(self: &Rc<Self>) {
         let engine = self.engine.clone();
-        self.attempt(async move { engine.undo().await }, |this, files| {
+        self.change(async move { engine.undo().await }, |this, files| {
             this.window.set_activity(match files {
                 Some(1) => "Reverted 1 file".into(),
                 Some(n) => format!("Reverted {n} files").into(),
                 None => "Nothing to undo".into(),
             });
-            this.refresh_soon();
         });
     }
 
@@ -973,13 +1208,14 @@ impl Controller {
     /// What the columns right of the name show.
     fn fields(&self) -> Vec<Field> {
         let state = self.state.borrow();
-        let folder = state.searching.then_some(Field::Folder);
-        let custom = (0..state.columns.len()).map(Field::Custom);
-        folder
-            .into_iter()
-            .chain([Field::Kind, Field::Size, Field::Modified])
-            .chain(custom)
-            .collect()
+        let mut fields = Vec::from_iter(state.searching.then_some(Field::Folder));
+        if self.is_spreadsheet() {
+            fields.extend([Field::Kind, Field::Size, Field::Modified]);
+            fields.extend((0..state.columns.len()).map(Field::Custom));
+        } else {
+            fields.extend([Field::Modified, Field::Size, Field::Kind]);
+        }
+        fields
     }
 
     fn field_at(&self, column: i32) -> Option<Field> {
@@ -1036,6 +1272,9 @@ impl Controller {
                 data
             })
             .collect();
+        let sorted = views::SORT_FIELDS.iter().position(|f| direction(*f) != 0);
+        self.window.set_sort_field(sorted.map_or(-1, to_int));
+        self.window.set_sort_descending(state.sort.is_some_and(|(_, descending)| descending));
         self.window.set_columns(ModelRc::new(VecModel::from(columns)));
         self.window.set_columns_width(x);
         self.window.set_name_width(self.width_of(Field::Name));
@@ -1053,8 +1292,13 @@ impl Controller {
         to_int(index.unwrap_or(fields.len().saturating_sub(1))) + 2
     }
 
-    fn sort_by(&self, column: i32) {
-        let Some(field) = self.field_at(column) else { return };
+    fn sort_by(self: &Rc<Self>, column: i32) {
+        if let Some(field) = self.field_at(column) {
+            self.sort_by_field(field);
+        }
+    }
+
+    fn sort_by_field(self: &Rc<Self>, field: Field) {
         {
             let mut state = self.state.borrow_mut();
             let descending = matches!(state.sort, Some((f, false)) if f == field);
@@ -1319,6 +1563,41 @@ fn sort_rows(rows: &mut [FileRow], sort: Option<(Field, bool)>, columns: &[Colum
     });
 }
 
+/// The files in `folder`, each expanded folder followed by what is in it.
+fn sort_tree(
+    rows: Vec<FileRow>,
+    folder: &str,
+    expanded: &HashSet<String>,
+    sort: Option<(Field, bool)>,
+    columns: &[Column],
+) -> Vec<FileRow> {
+    let mut by_folder: HashMap<String, Vec<FileRow>> = HashMap::new();
+    for row in rows {
+        let parent = crate::db::split_path(&row.path).0.to_owned();
+        by_folder.entry(parent).or_default().push(row);
+    }
+    let mut sorted = Vec::new();
+    // Still to come, in reverse.
+    let mut waiting = Vec::new();
+    let mut take = |folder: &str| {
+        let mut rows = by_folder.remove(folder).unwrap_or_default();
+        sort_rows(&mut rows, sort, columns);
+        rows.reverse();
+        rows
+    };
+    waiting.extend(take(folder));
+    while let Some(row) = waiting.pop() {
+        if expanded.contains(&row.path) {
+            let inside = take(&row.path);
+            sorted.push(row);
+            waiting.extend(inside);
+        } else {
+            sorted.push(row);
+        }
+    }
+    sorted
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1330,6 +1609,31 @@ mod tests {
         assert_eq!(resolve("../..", "/x"), Path::new("/"));
         assert_eq!(resolve("~", "/x"), dirs::home_dir().unwrap());
         assert_eq!(resolve("~/a", "/x"), dirs::home_dir().unwrap().join("a"));
+    }
+
+    #[test]
+    fn expanded_folders_are_followed_by_their_contents() {
+        let row = |path: &str, kind| FileRow {
+            path: path.into(),
+            filename: crate::db::split_path(path).1.into(),
+            kind,
+            size_bytes: None,
+            mtime: 0,
+            values: Vec::new(),
+        };
+        let rows = vec![
+            row("/d/z.txt", FileKind::Document),
+            row("/d/b", FileKind::Folder),
+            row("/d/b/c/deep.txt", FileKind::Document),
+            row("/d/b/c", FileKind::Folder),
+            row("/d/b/a.txt", FileKind::Document),
+            row("/d/a", FileKind::Folder),
+            row("/d/a/hidden.txt", FileKind::Document),
+        ];
+        let expanded = HashSet::from(["/d/b".to_owned(), "/d/b/c".to_owned()]);
+        let sorted = sort_tree(rows, "/d", &expanded, Some((Field::Name, false)), &[]);
+        let paths: Vec<&str> = sorted.iter().map(|r| r.path.as_str()).collect();
+        assert_eq!(paths, ["/d/a", "/d/b", "/d/b/c", "/d/b/c/deep.txt", "/d/b/a.txt", "/d/z.txt"]);
     }
 
     #[test]
