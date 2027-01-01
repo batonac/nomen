@@ -1,0 +1,4 @@
+# Angular's commit types, and "!" for breaking changes, which Angular's own
+# configuration doesn't know.
+extends:
+  - "@commitlint/config-conventional"

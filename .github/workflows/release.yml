@@ -1,0 +1,22 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  issues: write # for labels
+  pull-requests: write
+
+concurrency:
+  group: release
+
+# Keeps a pull request with the next version and its changelog. Merging that
+# tags the version and publishes the release.
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: googleapis/release-please-action@v5
