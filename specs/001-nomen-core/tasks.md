@@ -2,6 +2,8 @@
 **Version**: 1.0 | **Date**: 2026-03-31  
 **References**: plan.md, data-model.md
 
+> **Superseded.** These tasks planned the Tauri version. plan.md 2.0 describes what was built instead and what is missing.
+
 Tasks are ordered by dependency. Each task includes the user stories it satisfies, estimated effort, and completion criteria.
 
 ---

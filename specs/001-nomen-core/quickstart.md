@@ -1,5 +1,5 @@
 # Nomen — Quickstart Validation Guide
-**Version**: 1.0 | **Date**: 2026-03-31
+**Version**: 2.0 | **Date**: 2027-01-01
 
 This document defines the key validation scenarios for confirming Nomen behaves correctly. These scenarios are designed to be run by a human reviewer or an AI agent verifying the implementation against the spec.
 
@@ -7,7 +7,7 @@ This document defines the key validation scenarios for confirming Nomen behaves 
 
 ## Prerequisites
 
-- A folder of test files at `~/nomen-test-fixtures/` containing:
+- A copy of `nomen-test-fixtures/` at `~/nomen-test-fixtures/`, containing:
   - `photo.jpg` — a JPEG with EXIF data (camera make, GPS, date taken)
   - `audio.mp3` — an MP3 with ID3 tags (artist, album, track)
   - `document.pdf` — a PDF with XMP metadata (title, author)
@@ -46,7 +46,7 @@ This document defines the key validation scenarios for confirming Nomen behaves 
 **Steps**:
 1. Navigate to `~/nomen-test-fixtures/`.
 2. Verify default columns are visible: Name, Size, Date Modified, Kind.
-3. Click the "+" column button and add column: label "Camera Make", namespace "EXIF", key "EXIF:Make", data type "text".
+3. Click "Columns" and add: label "Camera Make", tag `EXIF:Make`, type "text".
 
 **Expected**:
 - "Camera Make" column appears to the right of existing columns
@@ -59,7 +59,7 @@ This document defines the key validation scenarios for confirming Nomen behaves 
 ## Scenario 3 — Inline Editing (US-04)
 
 **Steps**:
-1. Add column: label "Title", namespace "XMP", key "XMP:Title", data type "text".
+1. Add column: label "Title", tag `XMP:Title`, type "text".
 2. Single-click the "Title" cell for `photo.jpg`.
 
 **Expected**: Row is selected (highlighted). Cell is NOT in edit mode.
@@ -84,20 +84,21 @@ This document defines the key validation scenarios for confirming Nomen behaves 
 ## Scenario 4 — Bulk Edit (US-05)
 
 **Steps**:
-1. Add column: label "Copyright", namespace "IPTC", key "IPTC:CopyrightNotice", data type "text".
-2. Click the "Copyright" cell for `photo.jpg`. Type "© 2026 Test User". Press Enter.
-3. Single-click the "Copyright" cell for `photo.jpg` to select it.
-4. Drag the lower-right fill handle down to cover `audio.mp3` and `document.pdf`.
+1. Add column: label "Rights", tag `XMP:Rights`, type "text".
+2. Double-click the "Rights" cell for `photo.jpg`. Type "© 2026 Test User". Press Enter.
+3. Single-click the "Rights" cell for `photo.jpg` to select it.
+4. Drag the lower-right fill handle up to cover `document.pdf` and `audio.mp3`.
 
 **Expected**:
-- A "Editing 3 files" indicator appears
-- After confirmation, all three files show "© 2026 Test User" in the Copyright column
-- Verify in terminal: `exiftool -IPTC:CopyrightNotice ~/nomen-test-fixtures/photo.jpg ~/nomen-test-fixtures/audio.mp3 ~/nomen-test-fixtures/document.pdf`
+- An "Editing 2 files" question appears
+- After confirmation, `document.pdf` shows "© 2026 Test User" as well
+- MP3 files cannot hold XMP: an error names `audio.mp3`, and its cell is empty again
+- Verify in terminal: `exiftool -XMP:Rights ~/nomen-test-fixtures/`
 
 5. Press Cmd+Z / Ctrl+Z.
 
 **Expected**:
-- All three files revert to their previous Copyright value (empty or original)
+- `document.pdf` reverts to its previous value (empty or original)
 - Terminal verification confirms revert
 
 ---
@@ -105,12 +106,12 @@ This document defines the key validation scenarios for confirming Nomen behaves 
 ## Scenario 5 — User-Defined Column with xattr (US-08)
 
 **Steps**:
-1. Add column: label "Project", namespace "user", key "user:project", data type "text", write destination "xattr".
+1. Add column: label "Project", tag `user:project`, type "text".
 2. Double-click the "Project" cell for `photo.jpg`. Type "Nomen Demo". Press Enter.
 
 **Expected**:
 - Cell shows "Nomen Demo"
-- In terminal: `xattr -p user.nomen.project ~/nomen-test-fixtures/photo.jpg` returns "Nomen Demo"
+- In terminal: `getfattr -n user.nomen.project ~/nomen-test-fixtures/photo.jpg` shows "Nomen Demo"
 
 3. Quit and relaunch Nomen. Navigate back to the fixture folder.
 
@@ -121,15 +122,11 @@ This document defines the key validation scenarios for confirming Nomen behaves 
 ## Scenario 6 — Named Views (US-06)
 
 **Steps**:
-1. Configure columns: Name, Camera Make, Title, Copyright, Project.
-2. Click "Save as view". Name it "Photography".
-3. Click the view switcher and switch to the default view (Name, Size, Date Modified, Kind).
+1. Configure columns: Camera Make, Title, Rights, Project.
+2. Choose Views → Save Columns as View. Name it "Photography".
+3. Go to another folder and choose Views → Photography.
 
-**Expected**: Grid shows only the four default columns.
-
-4. Switch back to "Photography" view.
-
-**Expected**: Grid shows Name, Camera Make, Title, Copyright, Project — in that order, with saved widths.
+**Expected**: The folder shows Camera Make, Title, Rights and Project, in that order, after the built-in columns.
 
 ---
 
@@ -137,26 +134,26 @@ This document defines the key validation scenarios for confirming Nomen behaves 
 
 **Steps**:
 1. Single-click `plain.txt` to select it.
-2. Press F2 on the icon column (or right-click → Rename).
+2. Press F2 on the name (or right-click → Rename).
 
-**Expected**: Filename cell in column 0 enters edit mode.
+**Expected**: The name enters edit mode.
 
 3. Type "notes.txt". Press Enter.
 
 **Expected**: File is renamed; grid row updates to show "notes.txt"; filesystem confirms rename.
 
-4. Right-click `notes.txt` → Delete.
+4. Right-click `notes.txt` → Move to Trash.
 
-**Expected**: Confirmation dialog shows "Delete 1 file: notes.txt?". Confirm.
+**Expected**: The question "Move “notes.txt” to the trash?" appears. Confirm.
 
-**Expected**: File is deleted; row disappears from grid; filesystem confirms deletion.
+**Expected**: The row disappears and the file is in the trash.
 
 ---
 
 ## Scenario 8 — Performance (Non-functional)
 
 **Steps**:
-1. Create a folder with 10,000 empty JPEG files (use a script: `for i in $(seq 10000); do cp photo.jpg ~/nomen-perf-test/photo_$i.jpg; done`).
+1. Create a folder with 10,000 JPEG files (use a script: `for i in $(seq 10000); do cp photo.jpg ~/nomen-perf-test/photo_$i.jpg; done`).
 2. Navigate to `~/nomen-perf-test/`.
 
 **Expected**: Grid begins rendering rows within 500ms. Scrolling is smooth at 60fps.
@@ -167,13 +164,24 @@ This document defines the key validation scenarios for confirming Nomen behaves 
 
 ---
 
-## Scenario 9 — ExifTool Daemon Resilience
+## Scenario 9 — Interrupted Writes
 
 **Steps**:
-1. While Nomen is running and displaying a folder, find the ExifTool process PID and kill it (`kill -9 <pid>`).
+1. Fill a value into many large files and kill Nomen (`kill -9`) before it has finished.
 
 **Expected**:
-- No crash notification in Nomen
-- Within 2 seconds, a new ExifTool process is running (verify via `pgrep exiftool`)
-- Background indexing resumes normally
-- Any pending cell edits complete successfully
+- Every file is either unchanged or complete; none is damaged
+- After a restart the remaining edits are written
+
+---
+
+## Scenario 10 — Search
+
+**Steps**:
+1. Press Ctrl+F and type `sunset`.
+
+**Expected**: `photo.jpg` is found by its title, along with any other visited file that has the word in its name or metadata.
+
+2. Press Escape.
+
+**Expected**: The folder is shown again.

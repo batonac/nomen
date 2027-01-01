@@ -22,7 +22,7 @@ Nomen reads and writes industry-standard embedded metadata: EXIF, IPTC, XMP, ID3
 
 ### II.2 — Speed is a Feature
 
-No operation that the user perceives as "navigation" — folder traversal, row rendering, column sorting, cell selection — may block on disk I/O. All metadata is served from a local Turso index. The index is populated and kept fresh by a background ExifTool daemon process. The UI never waits for ExifTool directly.
+No operation that the user perceives as "navigation" — folder traversal, row rendering, column sorting, cell selection — may block on disk I/O. All metadata is served from a local Turso index. The index is populated and kept fresh by background tasks. The UI never waits for the metadata engine directly.
 
 ### II.3 — Simplicity of Interaction
 
@@ -30,11 +30,11 @@ The interaction model has exactly two states: **row selection** (file manager mo
 
 ### II.4 — Write Safety
 
-Nomen never modifies original files without creating a backup or offering explicit confirmation. ExifTool's `-preserve` and backup mechanisms are engaged by default. Bulk edits display a clear "editing N files" affordance before committing. Undo is supported for at least the last bulk operation.
+Nomen never edits a file in place. The new version is completed and checked next to the original, and only then replaces it, keeping its permissions, modification time and extended attributes. Deleted files go to the trash. A rename, move or copy never overwrites another file. Bulk edits display a clear "editing N files" affordance before committing. Undo is supported for at least the last bulk operation.
 
 ### II.5 — No Lock-In
 
-The local Turso index is a standard SQLite file. Any tool that reads SQLite can query it. Metadata written to files is in open standards (XMP, ID3, EXIF). Nomen can be uninstalled and all metadata survives in the files themselves.
+The local Turso index is a cache: apart from column definitions, views and settings it can be rebuilt from the files. It runs in MVCC mode, which Turso's tools can read but SQLite's cannot. Metadata written to files is in open standards (XMP, ID3, EXIF). Nomen can be uninstalled and all metadata survives in the files themselves.
 
 ### II.6 — Offline First
 
@@ -50,32 +50,31 @@ Optional capabilities (Ollama AI tagging, vector similarity search) enhance Nome
 
 ### III.1 — Stack
 
--   **Runtime**: Electrobun (Bun + native WebView)
--   **Language**: TypeScript throughout (main process and webview)
--   **Index database**: Turso embedded (local SQLite-compatible file)
--   **Metadata engine**: ExifTool, run as a persistent `-stay_open` daemon process, communicating over stdin/stdout
--   **Grid UI**: Glide Data Grid (canvas-rendered, high-performance)
+-   **Language**: Rust throughout, in a single process
+-   **UI**: Slint, natively rendered; no web view
+-   **Index database**: Turso embedded, in MVCC mode with concurrent write transactions and native full-text search
+-   **Metadata engine**: exiftool-rs, a pure-Rust port of ExifTool, in-process
 -   **Optional AI**: Ollama (local LLM, detected at runtime)
 
 ### III.2 — Process Architecture
 
-The application has two processes:
+The application is one process with two kinds of thread:
 
--   **Main process** (Bun): filesystem access, ExifTool IPC, Turso queries, file operations, xattr read/write
--   **Webview process**: grid rendering, user input, RPC calls to main process only
+-   **UI thread**: Slint's event loop and the controller. It never touches the disk or the database.
+-   **Tokio worker threads**: the engine — filesystem access, metadata, index, file operations
 
-Webview has no direct filesystem or database access. All data flows through typed RPC.
+The controller calls the engine's async methods and receives its events over a channel. The engine does not know about the UI and is tested without it.
 
 ### III.3 — Metadata Pipeline
 
 ```
 File on disk
-  → ExifTool daemon (extract all metadata as JSON)
-  → Turso index (EAV table + vector column)
+  → Metadata engine (extract all tags)
+  → Turso index (EAV table + full-text index)
   → Grid UI (virtual rows from index)
   → User edits cell
   → Turso index update (immediate, optimistic)
-  → ExifTool write-back (async, queued, batched)
+  → Write-back (async, queued, batched)
   → File on disk (updated)
 ```
 
@@ -94,7 +93,7 @@ Write-back failures surface as non-blocking notifications, never silent data los
 
 -   Every feature traces to a user story with acceptance criteria in GIVEN/WHEN/THEN form
 -   No framework or library is added without documentation in research.md
--   Every RPC endpoint has a typed contract before implementation
+-   The engine's public methods are the contract between UI and backend
 -   Tests accompany every module; no implementation without test scaffolding
 -   Complexity is tracked: if a task exceeds 4 hours estimated, it must be split
 
@@ -106,11 +105,12 @@ Write-back failures surface as non-blocking notifications, never silent data los
 
 -   Folder navigation (breadcrumb, keyboard shortcuts)
 -   File grid with frozen icon column, sortable/resizable metadata columns
--   EXIF, IPTC, XMP, ID3, xattr read and write via ExifTool
+-   EXIF, IPTC, XMP, ID3, xattr read and write
 -   Inline cell editing with F2/double-click
--   Bulk edit via Glide drag-handle
+-   Bulk edit via fill handle
 -   Column management (add, remove, reorder, per-folder or global)
 -   Local Turso index with background indexing
+-   Full-text search over file names and metadata
 -   Basic file operations (rename, delete, move, copy) via context menu
 -   Named view presets (column sets)
 
@@ -139,3 +139,4 @@ Amendments to this constitution require:
 | Version | Date | Change | Rationale |
 | --- | --- | --- | --- |
 | 1.0 | 2026-03-31 | Initial constitution | Greenfield project inception |
+| 1.1 | 2027-01-01 | Native Rust stack: Slint, exiftool-rs and Turso MVCC/FTS replace the web view, TypeScript and the ExifTool daemon (II.2, II.4, II.5, III.1–III.3, III.5, IV) | One language and one process, no Perl or WebKit to ship, and no write lock between indexing and editing. Principle II.2 is unchanged and II.4 is stricter. II.5 is weaker in one way: SQLite tools cannot open an index in MVCC mode. |

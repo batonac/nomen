@@ -1,0 +1,406 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+export struct RowData {
+    name: string,
+    kind: string,
+    // One per entry of `Grid.columns`.
+    cells: [string],
+    selected: bool,
+}
+
+// A column to the right of the frozen icon and name columns.
+export struct ColumnData {
+    title: string,
+    // Distance from the first scrolling column.
+    x: length,
+    width: length,
+    // 1 if sorted ascending, -1 if descending.
+    sort: int,
+    // A metadata column, which can be edited, moved and removed.
+    custom: bool,
+}
+
+global Icons {
+    pure public function for-kind(kind: string) -> image {
+        kind == "folder" ? @image-url("icons/folder.svg")
+            : kind == "image" ? @image-url("icons/image.svg")
+            : kind == "audio" ? @image-url("icons/audio.svg")
+            : kind == "video" ? @image-url("icons/video.svg")
+            : kind == "document" ? @image-url("icons/document.svg")
+            : @image-url("icons/other.svg")
+    }
+}
+
+component HeaderCell inherits Rectangle {
+    in property <string> title;
+    in property <int> sort;
+    callback clicked <=> touch.clicked;
+    callback resized(width: length);
+
+    background: touch.has-hover ? Theme.border : Theme.surface;
+    clip: true;
+    accessible-role: button;
+    accessible-label: "Sort by \{root.title}";
+    accessible-action-default => { touch.clicked(); }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 4px;
+        Text {
+            text: root.title;
+            color: Theme.muted;
+            font-size: Theme.small-font-size;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if root.sort != 0: Text {
+            text: root.sort > 0 ? "▲" : "▼";
+            color: Theme.accent;
+            font-size: 9px;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea { }
+
+    Rectangle {
+        x: parent.width - 1px;
+        width: 1px;
+        background: Theme.border;
+    }
+
+    handle := TouchArea {
+        x: parent.width - 6px;
+        width: 6px;
+        mouse-cursor: ew-resize;
+        moved => {
+            root.resized(max(40px, root.width + self.mouse-x - self.pressed-x));
+        }
+    }
+}
+
+component CellText inherits Text {
+    color: Theme.text;
+    font-size: Theme.font-size;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+component Editor inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    callback commit(rows: int, columns: int);
+    callback cancel();
+
+    background: Theme.background;
+    border-width: 1px;
+    border-color: Theme.accent;
+    clip: true;
+
+    input := TextInput {
+        x: 7px;
+        width: parent.width - 14px;
+        height: parent.height;
+        vertical-alignment: center;
+        color: Theme.text;
+        font-size: Theme.font-size;
+        accessible-role: text-input;
+        accessible-label: "Edit value";
+        init => {
+            self.focus();
+            self.select-all();
+        }
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.cancel();
+                return accept;
+            }
+            if event.text == Key.Backtab {
+                root.commit(0, -1);
+                return accept;
+            }
+            if event.text == Key.Tab {
+                root.commit(0, 1);
+                return accept;
+            }
+            reject
+        }
+        accepted => { root.commit(1, 0); }
+    }
+}
+
+export component Grid inherits Rectangle {
+    in property <[RowData]> rows;
+    in property <[ColumnData]> columns;
+    in property <length> columns-width;
+    in property <length> name-width;
+    in property <int> name-sort;
+
+    // Column 0 is the icon, 1 the name, and the others follow.
+    in-out property <int> current-row: -1;
+    in-out property <int> current-column: 1;
+    in-out property <bool> editing;
+    in-out property <string> edit-text;
+    out property <int> rows-per-page: max(1, floor(list.visible-height / root.row-height) - 1);
+
+    callback pressed(row: int, column: int, toggle: bool, extend: bool, secondary: bool);
+    callback activated(row: int, column: int);
+    callback commit(rows: int, columns: int);
+    callback cancel();
+    callback fill(from: int, to: int);
+    callback sort(column: int);
+    callback resize(column: int, width: length);
+    callback move-column(column: int, by: int);
+    callback remove-column(column: int);
+    callback menu-open();
+    callback menu-edit();
+    callback menu-rename();
+    callback menu-fill();
+    callback menu-copy();
+    callback menu-move();
+    callback menu-reveal();
+    callback menu-trash();
+    pure callback column-at(x: length) -> int;
+
+    private property <length> row-height: 28px;
+    private property <length> icon-width: 36px;
+    private property <length> frozen-width: root.icon-width + root.name-width;
+    private property <int> fill-to: -1;
+
+    public function reveal-current() {
+        if root.current-row < 0 {
+            return;
+        }
+        list.ensure-row-visible(root.current-row, ScrollBehavior.instant);
+        if root.current-column >= 2 {
+            let column = root.columns[root.current-column - 2];
+            let room = list.visible-width - root.frozen-width;
+            if column.x + list.content-x < 0 {
+                list.content-x = -column.x;
+            } else if column.x + column.width + list.content-x > room {
+                list.content-x = min(0px, max(-column.x, room - column.x - column.width));
+            }
+        }
+    }
+
+    public function scroll-to-top() {
+        list.content-y = 0;
+    }
+
+    clip: true;
+
+    header := Rectangle {
+        y: 0;
+        height: 28px;
+        background: Theme.surface;
+        clip: true;
+
+        for column[i] in root.columns: ContextMenuArea {
+            x: root.frozen-width + list.content-x + column.x;
+            width: column.width;
+            enabled: column.custom;
+            HeaderCell {
+                title: column.title;
+                sort: column.sort;
+                clicked => { root.sort(i + 2); }
+                resized(width) => { root.resize(i + 2, width); }
+            }
+            Menu {
+                MenuItem {
+                    title: "Move Left";
+                    activated => { root.move-column(i + 2, -1); }
+                }
+                MenuItem {
+                    title: "Move Right";
+                    activated => { root.move-column(i + 2, 1); }
+                }
+                MenuSeparator { }
+                MenuItem {
+                    title: "Remove Column";
+                    activated => { root.remove-column(i + 2); }
+                }
+            }
+        }
+
+        Rectangle {
+            x: 0;
+            width: root.frozen-width;
+            background: Theme.surface;
+            HeaderCell {
+                x: root.icon-width;
+                width: root.name-width;
+                title: "Name";
+                sort: root.name-sort;
+                clicked => { root.sort(1); }
+                resized(width) => { root.resize(1, width); }
+            }
+        }
+
+        Rectangle {
+            y: parent.height - 1px;
+            height: 1px;
+            background: Theme.border;
+        }
+    }
+
+    ContextMenuArea {
+        y: header.height;
+        height: root.height - header.height;
+
+        Menu {
+            MenuItem { title: "Open"; activated => { root.menu-open(); } }
+            MenuItem { title: "Show in File Manager"; activated => { root.menu-reveal(); } }
+            MenuSeparator { }
+            MenuItem { title: "Edit Value"; activated => { root.menu-edit(); } }
+            MenuItem { title: "Apply Value to Selected Files"; activated => { root.menu-fill(); } }
+            MenuSeparator { }
+            MenuItem { title: "Rename"; activated => { root.menu-rename(); } }
+            MenuItem { title: "Copy to…"; activated => { root.menu-copy(); } }
+            MenuItem { title: "Move to…"; activated => { root.menu-move(); } }
+            MenuItem { title: "Move to Trash"; activated => { root.menu-trash(); } }
+        }
+
+        list := ListView {
+            content-width: max(self.visible-width, root.frozen-width + root.columns-width);
+
+            for row[r] in root.rows: row-item := Rectangle {
+                private property <bool> current: r == root.current-row;
+                private property <bool> in-fill: root.fill-to >= 0
+                    && r >= min(root.current-row, root.fill-to)
+                    && r <= max(root.current-row, root.fill-to);
+                private property <color> tint: row.selected || self.in-fill ? Theme.selection
+                    : touch.has-hover ? Theme.hover : transparent;
+
+                height: root.row-height;
+                width: list.content-width;
+                background: self.tint;
+                accessible-role: list-item;
+                accessible-label: row.name;
+                accessible-item-index: r;
+                accessible-item-selectable: true;
+                accessible-item-selected: row.selected;
+
+                for column[c] in root.columns: CellText {
+                    x: root.frozen-width + column.x + 8px;
+                    width: column.width - 16px;
+                    height: parent.height;
+                    text: row.cells[c];
+                    color: column.custom ? Theme.text : Theme.muted;
+                }
+
+                if row-item.current && root.current-column >= 2
+                    && root.current-column - 2 < root.columns.length: Rectangle {
+                    private property <ColumnData> column: root.columns[root.current-column - 2];
+                    x: root.frozen-width + self.column.x;
+                    width: self.column.width;
+                    border-width: 1px;
+                    border-color: Theme.accent;
+                }
+
+                // Stays put while the other columns scroll underneath.
+                Rectangle {
+                    x: -list.content-x;
+                    width: root.frozen-width;
+                    background: Theme.background;
+                    Rectangle { background: row-item.tint; }
+                    Image {
+                        x: 10px;
+                        width: 16px;
+                        height: 16px;
+                        source: Icons.for-kind(row.kind);
+                        colorize: row.kind == "folder" ? Theme.accent : Theme.muted;
+                    }
+                    CellText {
+                        x: root.icon-width + 8px;
+                        width: root.name-width - 16px;
+                        height: parent.height;
+                        text: row.name;
+                    }
+                    if row-item.current && root.current-column <= 1: Rectangle {
+                        x: root.current-column == 0 ? 0px : root.icon-width;
+                        width: root.current-column == 0 ? root.icon-width : root.name-width;
+                        border-width: 1px;
+                        border-color: Theme.accent;
+                    }
+                    Rectangle {
+                        x: parent.width - 1px;
+                        width: 1px;
+                        background: Theme.border;
+                    }
+                }
+
+                Rectangle {
+                    x: 0;
+                    height: 1px;
+                    y: parent.height - 1px;
+                    background: Theme.border.with-alpha(0.4);
+                }
+
+                touch := TouchArea {
+                    private property <int> column: self.mouse-x + list.content-x < root.icon-width
+                        ? 0
+                        : self.mouse-x + list.content-x < root.frozen-width ? 1
+                        : root.column-at(self.mouse-x - root.frozen-width);
+                    pointer-event(event) => {
+                        if event.kind == PointerEventKind.down {
+                            root.pressed(r, self.column,
+                                event.modifiers.control || event.modifiers.meta,
+                                event.modifiers.shift,
+                                event.button == PointerEventButton.right);
+                        }
+                    }
+                    double-clicked => { root.activated(r, self.column); }
+                }
+
+                // Drag down from the corner of a cell to repeat its value.
+                if row-item.current && !root.editing && root.current-column >= 2
+                    && root.current-column - 2 < root.columns.length
+                    && root.columns[root.current-column - 2].custom: fill-handle := Rectangle {
+                    private property <ColumnData> column: root.columns[root.current-column - 2];
+                    x: root.frozen-width + self.column.x + self.column.width - self.width;
+                    y: parent.height - self.height;
+                    width: 8px;
+                    height: 8px;
+                    visible: root.frozen-width + self.column.x + self.column.width
+                        + list.content-x > root.frozen-width;
+                    background: Theme.accent;
+                    TouchArea {
+                        mouse-cursor: crosshair;
+                        accessible-role: button;
+                        accessible-label: "Fill handle";
+                        moved => {
+                            let rows = floor((fill-handle.y + self.mouse-y) / root.row-height);
+                            root.fill-to = clamp(r + rows, 0, root.rows.length - 1);
+                        }
+                        pointer-event(event) => {
+                            if event.kind == PointerEventKind.cancel {
+                                root.fill-to = -1;
+                            }
+                            if event.kind == PointerEventKind.up && root.fill-to >= 0 {
+                                let to = root.fill-to;
+                                root.fill-to = -1;
+                                if to != r {
+                                    root.fill(r, to);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if row-item.current && root.editing: Editor {
+                    private property <ColumnData> column: root.columns[max(0, root.current-column - 2)];
+                    x: root.current-column == 1 ? root.icon-width - list.content-x
+                        : root.frozen-width + self.column.x;
+                    width: root.current-column == 1 ? root.name-width : max(self.column.width, 120px);
+                    height: parent.height;
+                    text <=> root.edit-text;
+                    commit(rows, columns) => { root.commit(rows, columns); }
+                    cancel => { root.cancel(); }
+                }
+            }
+        }
+    }
+}

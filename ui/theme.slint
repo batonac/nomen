@@ -1,0 +1,77 @@
+import { Palette } from "std-widgets.slint";
+
+export global Theme {
+    out property <color> background: #1e1e2e;
+    out property <color> surface: #282839;
+    out property <color> border: #3a3a4e;
+    out property <color> text: #cdd6f4;
+    out property <color> muted: #9399b2;
+    out property <color> accent: #89b4fa;
+    out property <color> accent-hover: #74c7ec;
+    out property <color> hover: #ffffff0a;
+    out property <color> selection: #89b4fa33;
+    out property <color> error-background: #45243b;
+    out property <color> error-text: #f38ba8;
+    out property <length> font-size: 13px;
+    out property <length> small-font-size: 12px;
+}
+
+export component ToolButton {
+    in property <string> text;
+    in property <string> label: text;
+    in property <image> icon;
+    in property <bool> primary;
+    callback clicked <=> touch.clicked;
+
+    min-height: 26px;
+    horizontal-stretch: 0;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { touch.clicked(); }
+
+    Rectangle {
+        height: min(26px, parent.height);
+        border-radius: 4px;
+        border-width: root.primary ? 0px : 1px;
+        border-color: Theme.border;
+        background: root.primary ? (touch.has-hover ? Theme.accent-hover : Theme.accent)
+            : touch.has-hover ? Theme.border : transparent;
+    }
+
+    HorizontalLayout {
+        padding-left: root.text == "" ? 5px : 10px;
+        padding-right: self.padding-left;
+        spacing: 6px;
+        if root.icon.width > 0: Image {
+            width: 14px;
+            source: root.icon;
+            colorize: Theme.text;
+        }
+        if root.text != "": Text {
+            text: root.text;
+            font-size: Theme.small-font-size;
+            vertical-alignment: center;
+            color: root.primary ? Theme.background : Theme.text;
+        }
+    }
+
+    touch := TouchArea { }
+}
+
+// A strip across the window, such as a message or a small form.
+export component Bar inherits Rectangle {
+    background: Theme.surface;
+    vertical-stretch: 0;
+    layout := HorizontalLayout {
+        padding: 6px;
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 6px;
+        @children
+    }
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.border;
+    }
+}

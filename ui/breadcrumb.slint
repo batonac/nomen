@@ -1,0 +1,166 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+export struct Segment {
+    label: string,
+    path: string,
+}
+
+export component Breadcrumb inherits Rectangle {
+    in property <[Segment]> segments;
+    in property <string> path;
+    in property <[string]> children-names;
+    in-out property <bool> editing;
+
+    callback navigate(path: string);
+    callback list-children(path: string);
+    callback done();
+
+    private property <string> menu-path;
+    private property <length> menu-x;
+
+    // To be called in response to `list-children`, once `children-names` is
+    // set, so that the list does not show up empty first.
+    public function show-children() {
+        menu.show();
+    }
+
+    clip: true;
+    horizontal-stretch: 1;
+
+    // When space is short the start is cut off: the end matters most.
+    if !root.editing: HorizontalLayout {
+        x: min(0px, root.width - self.width);
+        width: self.preferred-width;
+        for segment[i] in root.segments: HorizontalLayout {
+            link := Rectangle {
+                private property <bool> last: i == root.segments.length - 1;
+                border-radius: 3px;
+                background: touch.has-hover && !self.last ? Theme.border : transparent;
+                accessible-role: button;
+                accessible-label: segment.label;
+                accessible-action-default => { touch.clicked(); }
+                HorizontalLayout {
+                    padding-left: 5px;
+                    padding-right: 5px;
+                    Text {
+                        text: segment.label;
+                        color: link.last ? Theme.text : Theme.accent;
+                        font-weight: link.last ? 600 : 400;
+                        font-size: Theme.font-size;
+                        vertical-alignment: center;
+                    }
+                }
+                touch := TouchArea {
+                    clicked => {
+                        if !link.last {
+                            root.navigate(segment.path);
+                        }
+                    }
+                    double-clicked => {
+                        if link.last {
+                            root.editing = true;
+                        }
+                    }
+                }
+            }
+            separator := Text {
+                text: "›";
+                width: 14px;
+                color: arrow.has-hover ? Theme.text : Theme.muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: button;
+                accessible-label: "Folders in \{segment.label}";
+                arrow := TouchArea {
+                    clicked => {
+                        root.menu-path = segment.path;
+                        root.menu-x = separator.absolute-position.x - root.absolute-position.x;
+                        root.list-children(segment.path);
+                    }
+                }
+            }
+        }
+    }
+
+    // A list rather than a menu, because menus do not scroll.
+    menu := PopupWindow {
+        x: root.menu-x;
+        y: root.height;
+        width: 260px;
+        height: min(12, root.children-names.length) * 28px + 8px;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.border;
+            border-radius: 4px;
+            ListView {
+                x: 4px;
+                y: 4px;
+                width: parent.width - 8px;
+                height: parent.height - 8px;
+                for name in root.children-names: Rectangle {
+                    height: 28px;
+                    border-radius: 3px;
+                    background: item-touch.has-hover ? Theme.hover : transparent;
+                    accessible-role: button;
+                    accessible-label: "Go to \{name}";
+                    accessible-action-default => { item-touch.clicked(); }
+                    Text {
+                        x: 8px;
+                        width: parent.width - 16px;
+                        height: parent.height;
+                        text: name;
+                        color: Theme.text;
+                        font-size: Theme.font-size;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    item-touch := TouchArea {
+                        clicked => {
+                            // Closing destroys this item along with `name`.
+                            root.navigate(root.menu-path == "/" ? "/" + name : root.menu-path + "/" + name);
+                            menu.close();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.editing: Rectangle {
+        height: 26px;
+        border-width: 1px;
+        border-color: Theme.accent;
+        border-radius: 4px;
+        background: Theme.background;
+        input := TextInput {
+            x: 7px;
+            width: parent.width - 14px;
+            height: parent.height;
+            vertical-alignment: center;
+            text: root.path;
+            color: Theme.text;
+            font-size: Theme.font-size;
+            accessible-role: text-input;
+            accessible-label: "Folder path";
+            init => {
+                self.focus();
+                self.select-all();
+            }
+            accepted => {
+                let target = self.text;
+                root.done();
+                root.navigate(target);
+            }
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.done();
+                    return accept;
+                }
+                reject
+            }
+        }
+    }
+}

@@ -1,0 +1,322 @@
+import { CheckBox, ComboBox, LineEdit } from "std-widgets.slint";
+import { Bar, Theme, ToolButton } from "theme.slint";
+import { Breadcrumb, Segment } from "breadcrumb.slint";
+import { ColumnData, Grid, RowData } from "grid.slint";
+
+export { ColumnData, RowData, Segment }
+
+export component AppWindow inherits Window {
+    title: root.folder-name == "" ? "Nomen" : "\{root.folder-name} — Nomen";
+    icon: @image-url("icons/nomen.png");
+    preferred-width: 1280px;
+    preferred-height: 860px;
+    min-width: 640px;
+    min-height: 320px;
+    background: Theme.background;
+    default-font-size: Theme.font-size;
+
+    // ─── Location ───
+    in property <string> folder;
+    in property <string> folder-name;
+    in property <[Segment]> segments;
+    in property <[string]> child-folders;
+    in-out property <bool> editing-path;
+    callback navigate(path: string);
+    callback go-up();
+    callback list-children(path: string);
+
+    // ─── Grid ───
+    in property <[RowData]> rows;
+    in property <[ColumnData]> columns;
+    in property <length> columns-width;
+    in property <length> name-width: 280px;
+    in property <int> name-sort;
+    in-out property <int> current-row <=> grid.current-row;
+    in-out property <int> current-column <=> grid.current-column;
+    in-out property <bool> editing <=> grid.editing;
+    in-out property <string> edit-text <=> grid.edit-text;
+    out property <int> rows-per-page <=> grid.rows-per-page;
+    callback row-pressed <=> grid.pressed;
+    callback row-activated <=> grid.activated;
+    callback commit-edit <=> grid.commit;
+    callback cancel-edit <=> grid.cancel;
+    callback fill <=> grid.fill;
+    callback sort <=> grid.sort;
+    callback resize-column <=> grid.resize;
+    callback move-column <=> grid.move-column;
+    callback remove-column <=> grid.remove-column;
+    callback menu-open <=> grid.menu-open;
+    callback menu-edit <=> grid.menu-edit;
+    callback menu-rename <=> grid.menu-rename;
+    callback menu-fill <=> grid.menu-fill;
+    callback menu-copy <=> grid.menu-copy;
+    callback menu-move <=> grid.menu-move;
+    callback menu-reveal <=> grid.menu-reveal;
+    callback menu-trash <=> grid.menu-trash;
+    pure callback column-at <=> grid.column-at;
+
+    // ─── Search ───
+    in-out property <string> query <=> search.text;
+    in-out property <bool> search-everywhere: true;
+    callback search-edited();
+
+    // ─── Columns and views ───
+    in-out property <bool> show-column-form;
+    in property <[string]> presets;
+    in property <[string]> data-types;
+    in property <[string]> views;
+    in-out property <bool> show-view-form;
+    callback apply-preset(index: int);
+    callback add-column(label: string, tag: string, data-type: string, sidecar: bool) -> bool;
+    callback apply-view(name: string);
+    callback save-view(name: string);
+    callback delete-view(name: string);
+
+    // ─── Messages ───
+    in-out property <string> error;
+    in-out property <string> question;
+    in property <string> question-action;
+    in property <string> status;
+    in property <string> activity;
+    in property <bool> indexing-tree;
+    callback confirm();
+    callback dismiss();
+    callback toggle-tree-indexing();
+
+    callback key(text: string, control: bool, shift: bool, alt: bool) -> bool;
+
+    public function reveal-current() { grid.reveal-current(); }
+    public function scroll-to-top() { grid.scroll-to-top(); }
+    public function focus-grid() { keys.focus(); }
+    public function show-child-folders() { breadcrumb.show-children(); }
+    public function focus-search() {
+        search.focus();
+        search.select-all();
+    }
+
+    forward-focus: keys;
+
+    views-menu := ContextMenuArea {
+        // Opened by the button only.
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        Menu {
+            for name in root.views: MenuItem {
+                title: name;
+                activated => { root.apply-view(name); }
+            }
+            MenuItem {
+                title: "Save Columns as View…";
+                activated => { root.show-view-form = true; }
+            }
+            Menu {
+                title: "Delete View";
+                enabled: root.views.length > 0;
+                for name in root.views: MenuItem {
+                    title: name;
+                    activated => { root.delete-view(name); }
+                }
+            }
+        }
+    }
+
+    // Sees every key that the focused element has no use for.
+    keys := FocusScope {
+        key-pressed(event) => {
+            root.key(event.text, event.modifiers.control || event.modifiers.meta,
+                event.modifiers.shift, event.modifiers.alt) ? accept : reject
+        }
+
+        VerticalLayout {
+            Bar {
+                ToolButton {
+                    icon: @image-url("icons/up.svg");
+                    label: "Go to parent folder";
+                    clicked => { root.go-up(); }
+                }
+                breadcrumb := Breadcrumb {
+                    segments: root.segments;
+                    path: root.folder;
+                    children-names: root.child-folders;
+                    editing <=> root.editing-path;
+                    navigate(path) => { root.navigate(path); }
+                    list-children(path) => { root.list-children(path); }
+                    done => {
+                        root.editing-path = false;
+                        keys.focus();
+                    }
+                }
+                search := LineEdit {
+                    width: 240px;
+                    placeholder-text: "Search names and metadata";
+                    edited => { root.search-edited(); }
+                    accepted => { keys.focus(); }
+                }
+                CheckBox {
+                    text: "Everywhere";
+                    checked <=> root.search-everywhere;
+                    toggled => { root.search-edited(); }
+                }
+                views-button := ToolButton {
+                    icon: @image-url("icons/view.svg");
+                    text: "Views";
+                    clicked => {
+                        views-menu.show({
+                            x: views-button.absolute-position.x,
+                            y: views-button.absolute-position.y + views-button.height,
+                        });
+                    }
+                }
+                ToolButton {
+                    icon: @image-url("icons/plus.svg");
+                    text: "Columns";
+                    clicked => { root.show-column-form = !root.show-column-form; }
+                }
+            }
+
+            if root.show-column-form: Bar {
+                for preset[i] in root.presets: ToolButton {
+                    text: preset;
+                    label: "Use \{preset} columns";
+                    clicked => { root.apply-preset(i); }
+                }
+                Rectangle { width: 1px; background: Theme.border; }
+                label := LineEdit {
+                    width: 130px;
+                    placeholder-text: "Label";
+                    accepted => { add.clicked(); }
+                    init => { self.focus(); }
+                }
+                tag := LineEdit {
+                    width: 220px;
+                    placeholder-text: "Tag, such as XMP:Title or user:project";
+                    accepted => { add.clicked(); }
+                }
+                data-type := ComboBox {
+                    width: 110px;
+                    model: root.data-types;
+                }
+                sidecar := CheckBox { text: "Sidecar file"; }
+                add := ToolButton {
+                    text: "Add";
+                    primary: true;
+                    clicked => {
+                        if root.add-column(label.text, tag.text, data-type.current-value, sidecar.checked) {
+                            label.text = "";
+                            tag.text = "";
+                        }
+                    }
+                }
+                ToolButton {
+                    text: "Close";
+                    clicked => {
+                        root.show-column-form = false;
+                        keys.focus();
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+
+            if root.show-view-form: Bar {
+                view-name := LineEdit {
+                    width: 220px;
+                    placeholder-text: "Name of the view";
+                    accepted => { save.clicked(); }
+                    init => { self.focus(); }
+                }
+                save := ToolButton {
+                    text: "Save View";
+                    primary: true;
+                    clicked => { root.save-view(view-name.text); }
+                }
+                ToolButton {
+                    text: "Cancel";
+                    clicked => {
+                        root.show-view-form = false;
+                        keys.focus();
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+
+            if root.error != "": Bar {
+                background: Theme.error-background;
+                Text {
+                    text: root.error;
+                    color: Theme.error-text;
+                    font-size: Theme.small-font-size;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                }
+                ToolButton {
+                    text: "Dismiss";
+                    clicked => { root.error = ""; }
+                }
+            }
+
+            if root.question != "": Bar {
+                Text {
+                    text: root.question;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                ToolButton {
+                    text: root.question-action;
+                    primary: true;
+                    clicked => { root.confirm(); }
+                }
+                ToolButton {
+                    text: "Cancel";
+                    clicked => { root.dismiss(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+
+            grid := Grid {
+                vertical-stretch: 1;
+                rows: root.rows;
+                columns: root.columns;
+                columns-width: root.columns-width;
+                name-width: root.name-width;
+                name-sort: root.name-sort;
+            }
+
+            Rectangle {
+                height: 26px;
+                background: Theme.surface;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 4px;
+                    spacing: 16px;
+                    Text {
+                        text: root.status;
+                        color: Theme.muted;
+                        font-size: Theme.small-font-size;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    Text {
+                        text: root.activity;
+                        color: Theme.accent;
+                        font-size: Theme.small-font-size;
+                        vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        ToolButton {
+                            min-height: 22px;
+                            text: root.indexing-tree ? "Stop Indexing" : "Index Subfolders";
+                            clicked => { root.toggle-tree-indexing(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
