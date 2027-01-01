@@ -109,7 +109,11 @@ fn copy_all(from: &Path, to: &Path) -> io::Result<()> {
 fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(from)?;
     if meta.is_symlink() {
+        #[cfg(unix)]
         return std::os::unix::fs::symlink(fs::read_link(from)?, to);
+        // Windows wants to know what kind of link, and for permission.
+        #[cfg(not(unix))]
+        return Err(io::ErrorKind::Unsupported.into());
     }
     if meta.is_dir() {
         fs::create_dir(to)?;

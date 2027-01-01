@@ -4030,6 +4030,7 @@ name = "nomen"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "core-foundation 0.10.1",
  "dirs",
  "exiftool-rs",
  "hayro",
@@ -4040,9 +4041,11 @@ dependencies = [
  "md-5",
  "notify",
  "open",
+ "percent-encoding",
  "png",
  "resvg",
  "rfd",
+ "roxmltree",
  "serde_json",
  "slint",
  "slint-build",
@@ -4050,6 +4053,7 @@ dependencies = [
  "tokio",
  "trash",
  "turso",
+ "windows",
  "xattr",
 ]
 

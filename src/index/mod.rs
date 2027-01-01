@@ -6,7 +6,6 @@ pub mod writer;
 use std::collections::HashSet;
 use std::fs;
 use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::Arc;
@@ -27,24 +26,67 @@ pub fn stat(path: &Path) -> Option<FileEntry> {
     let text = path.to_str()?;
     let meta = fs::metadata(path).or_else(|_| fs::symlink_metadata(path)).ok()?;
     let (parent, filename) = split_path(text);
-    let sidecar = fs::metadata(sidecar_path(path)).map(|m| m.ctime_nsec() + m.ctime()).unwrap_or(0);
+    let sidecar =
+        fs::metadata(sidecar_path(path)).map(|m| change_time(&m).iter().sum()).unwrap_or(0_i64);
+    let [seconds, nanoseconds] = change_time(&meta);
     Some(FileEntry {
         path: text.to_owned(),
         parent: parent.to_owned(),
         filename: filename.to_owned(),
         kind: FileKind::classify(path, meta.is_dir()),
         size_bytes: (!meta.is_dir()).then(|| meta.len().cast_signed()),
-        mtime: meta.mtime() * 1000 + meta.mtime_nsec() / 1_000_000,
+        mtime: modified(&meta),
         // ctime moves with the content but also with extended attributes,
         // which leave mtime alone.
         signature: format!(
-            "{}:{}.{}:{}:{sidecar}",
-            meta.ino(),
-            meta.ctime(),
-            meta.ctime_nsec(),
+            "{}:{seconds}.{nanoseconds}:{}:{sidecar}",
+            file_number(&meta),
             meta.len()
         ),
     })
+}
+
+/// In milliseconds since 1970.
+#[cfg(unix)]
+fn modified(meta: &fs::Metadata) -> i64 {
+    use std::os::unix::fs::MetadataExt;
+    meta.mtime() * 1000 + meta.mtime_nsec() / 1_000_000
+}
+
+/// When the content or the attributes last changed, in seconds and
+/// nanoseconds.
+#[cfg(unix)]
+fn change_time(meta: &fs::Metadata) -> [i64; 2] {
+    use std::os::unix::fs::MetadataExt;
+    [meta.ctime(), meta.ctime_nsec()]
+}
+
+/// Different for a file that took the place of another.
+#[cfg(unix)]
+fn file_number(meta: &fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    meta.ino()
+}
+
+#[cfg(not(unix))]
+fn modified(meta: &fs::Metadata) -> i64 {
+    let [seconds, nanoseconds] = change_time(meta);
+    seconds * 1000 + nanoseconds / 1_000_000
+}
+
+/// Only the content counts: there are no extended attributes.
+#[cfg(not(unix))]
+fn change_time(meta: &fs::Metadata) -> [i64; 2] {
+    let since = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+    let since = since.unwrap_or_default();
+    [since.as_secs().cast_signed(), since.subsec_nanos().into()]
+}
+
+/// The time of creation does as well.
+#[cfg(not(unix))]
+fn file_number(meta: &fs::Metadata) -> u64 {
+    let since = meta.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+    since.unwrap_or_default().as_secs()
 }
 
 /// The visible files directly in `folder`. Sidecars belong to the file they

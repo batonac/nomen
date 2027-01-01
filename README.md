@@ -31,8 +31,8 @@ set `NOMEN_DATA_DIR` to use another place, for example while developing.
 ## Using it
 
 There are five views: **Icons**, **List** with folders that expand in place,
-**Columns**, **Gallery** and **Spreadsheet**. In all of them the sidebar shows a
-preview of the selected file and its metadata, which can be edited right there.
+**Columns**, **Gallery** and **Spreadsheet**. In all of them the sidebar on the
+right shows a preview of the selected file and its metadata, which can be edited right there.
 
 | Key | |
 | --- | --- |
@@ -43,13 +43,32 @@ preview of the selected file and its metadata, which can be edited right there.
 | Enter, or double-click | Open (in the spreadsheet, double-click on the icon) |
 | Space | Quick Look: a preview as large as the window |
 | F2 | Rename, or edit the cell in the spreadsheet |
-| F11, Ctrl+I | Show or hide the sidebar; go to its first field |
+| F9 | Show or hide the places on the left |
+| Ctrl+D | Pin the selected folder, or else the open one |
+| F11, Ctrl+I | Show or hide the sidebar with metadata; go to its first field |
 | Backspace, Alt+Left | Parent folder |
 | F6, Ctrl+L | Type a path |
 | Ctrl+F | Search names and metadata |
 | Ctrl+A, Ctrl+Z, Delete, F5 | Select all, undo the last edit, move to trash, reload |
 
-### In the sidebar
+### Places
+
+The sidebar on the left has your standard folders, the folders you pinned, and
+drives. It follows the system and changes along with it:
+
+| System | Folders | Changing the pins |
+| --- | --- | --- |
+| Linux | XDG user folders, and the bookmarks that Nautilus, Nemo, Thunar and GTK's dialogs share | From Nomen too |
+| KDE Plasma | XDG user folders, and the places of Dolphin | From Nomen too |
+| Windows | The folders pinned to Quick access in Explorer | In Explorer |
+| macOS | The favourites in Finder's sidebar | In Finder |
+
+Where Nomen can change them, press Ctrl+D or right-click a folder to pin it, drag
+pins to arrange them, and right-click to remove them, which other programs see as
+well. Anything else can be hidden. Drives that are mounted on use are left alone
+until you open them.
+
+### In the sidebar with metadata
 
 - There is nothing to open or confirm. Enter, Tab or a click elsewhere saves a
   field, Esc puts it back, and Ctrl+Z among the files undoes the edit.

@@ -242,6 +242,27 @@ fn write_user_field(path: &Path, write: &TagWrite) -> Result<(), String> {
     })
 }
 
+/// Windows has no extended attributes, as if no file system supported them.
+#[cfg(not(unix))]
+mod xattr {
+    use std::ffi::{OsStr, OsString};
+    use std::io::{ErrorKind, Result};
+    use std::path::Path;
+
+    pub fn list(_: &Path) -> Result<std::iter::Empty<OsString>> {
+        Err(ErrorKind::Unsupported.into())
+    }
+    pub fn get(_: &Path, _: impl AsRef<OsStr>) -> Result<Option<Vec<u8>>> {
+        Err(ErrorKind::Unsupported.into())
+    }
+    pub fn set(_: &Path, _: impl AsRef<OsStr>, _: &[u8]) -> Result<()> {
+        Err(ErrorKind::Unsupported.into())
+    }
+    pub fn remove(_: &Path, _: impl AsRef<OsStr>) -> Result<()> {
+        Err(ErrorKind::Unsupported.into())
+    }
+}
+
 /// Copy the extended attributes a user can set from one file to another.
 pub fn copy_xattrs(from: &Path, to: &Path) -> io::Result<()> {
     let names = match xattr::list(from) {

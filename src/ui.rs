@@ -3,6 +3,7 @@
 //! threads and comes back through [`Controller::spawn`].
 
 mod inspector;
+mod places;
 mod rows;
 mod sidebar;
 mod theme;
@@ -23,6 +24,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::engine::{Engine, Event, Listing};
 use crate::model::*;
+use crate::places::Places;
 use crate::presets::PRESETS;
 use inspector::Inspector;
 use rows::{Field, RowModel};
@@ -32,7 +34,7 @@ mod generated {
     #![allow(clippy::all, clippy::pedantic)]
     slint::include_modules!();
 }
-pub use generated::{AppWindow, FieldData, Info, ViewMode};
+pub use generated::{AppWindow, FieldData, Info, PlaceList, ViewMode};
 use generated::{ColumnData, RowData, Segment};
 
 const LAST_FOLDER: &str = "last_folder";
@@ -48,6 +50,7 @@ pub fn run(engine: Engine, events: UnboundedReceiver<Event>, folder: Option<Stri
     // Lets desktops match the window to assets/nomen.desktop and its icon.
     slint::set_xdg_app_id("nomen").context("Cannot set the application ID")?;
     let controller = Controller::start(window.clone_strong(), engine, events, folder);
+    controller.follow_places(Places::detect());
     let _theme = theme::SystemTheme::follow(&window);
     let result = window.run().context("The user interface failed");
     controller.finish();
@@ -118,6 +121,10 @@ pub struct Controller {
     inspect_timer: Timer,
     /// Going from file to file within a field of the sidebar.
     stepping: Cell<bool>,
+
+    places: RefCell<places::PlacesState>,
+    /// Identifies the latest attempt at loading them.
+    places_request: Cell<u64>,
 }
 
 impl Controller {
@@ -180,6 +187,8 @@ impl Controller {
             inspect_again: Cell::default(),
             inspect_timer: Timer::default(),
             stepping: Cell::default(),
+            places: RefCell::default(),
+            places_request: Cell::default(),
         });
         this.connect();
         this.listen(events);
@@ -262,6 +271,14 @@ impl Controller {
         on!(on_toggle_sidebar, |this| this.toggle_sidebar());
         on!(on_resize_sidebar, |this, width| this.resize_sidebar(width));
 
+        on!(on_toggle_places, |this| this.toggle_places());
+        on!(on_resize_places, |this, width| this.resize_places(width));
+        on!(PlaceList, on_open, |this, index| this.open_place(index));
+        on!(PlaceList, on_toggle_group, |this, index| this.toggle_group(index));
+        on!(PlaceList, on_remove, |this, index| this.remove_place(index));
+        on!(PlaceList, on_show_hidden, |this| this.show_hidden_places());
+        on!(PlaceList, on_move, |this, index, to| this.move_place(index, to));
+
         on!(Info, on_draft, |this, line, text| this.draft(line, &text));
         on!(Info, on_commit, |this, _line| this.commit_draft());
         on!(Info, on_cancel, |this| this.cancel_draft());
@@ -280,6 +297,7 @@ impl Controller {
         on!(on_menu_copy, |this| this.transfer(true));
         on!(on_menu_move, |this| this.transfer(false));
         on!(on_menu_reveal, |this| this.reveal());
+        on!(on_menu_pin, |this| this.pin_selected());
         on!(on_menu_trash, |this| this.ask_to_trash());
 
         on!(on_search_edited, |this| this.search_soon());
@@ -336,6 +354,8 @@ impl Controller {
     }
 
     fn fail(&self, message: String) {
+        // Whatever was going on, such as opening a folder.
+        self.window.set_activity(SharedString::new());
         self.window.set_error(message.into());
     }
 
@@ -436,6 +456,7 @@ impl Controller {
         window.set_query(SharedString::new());
         window.set_activity(SharedString::new());
         window.set_folder(listing.folder.as_str().into());
+        window.global::<PlaceList>().set_folder(listing.folder.as_str().into());
         let name = crate::db::split_path(&listing.folder).1;
         window.set_folder_name(if name.is_empty() { "/" } else { name }.into());
         window.set_segments(ModelRc::new(VecModel::from(segments(&listing.folder))));
@@ -802,6 +823,7 @@ impl Controller {
                     }
                     window.invoke_focus_sidebar();
                 }
+                "d" => self.pin_folders(),
                 "r" => self.reload(),
                 "z" => self.undo(),
                 key => match Self::mode_for_key(key) {
@@ -854,6 +876,8 @@ impl Controller {
             self.reload();
         } else if is(Key::F6) {
             window.set_editing_path(true);
+        } else if is(Key::F9) {
+            self.toggle_places();
         } else if is(Key::F11) {
             self.toggle_sidebar();
         } else if is(Key::Escape) {

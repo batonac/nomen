@@ -4,7 +4,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use nomen::engine::Engine;
-use nomen::ui::{AppWindow, Controller, FieldData, Info, ViewMode};
+use nomen::places::Places;
+use nomen::places::xdg::Xdg;
+use nomen::ui::{AppWindow, Controller, FieldData, Info, PlaceList, ViewMode};
 use slint::platform::Key;
 use slint::{ComponentHandle, Model, SharedString};
 
@@ -226,6 +228,70 @@ async fn views_scenario(window: &AppWindow) {
     assert!(!window.get_quick_look());
 }
 
+fn places(window: &AppWindow) -> Vec<String> {
+    window.global::<PlaceList>().get_places().iter().map(|p| p.name.to_string()).collect()
+}
+
+fn place(window: &AppWindow, name: &str) -> i32 {
+    i32::try_from(places(window).iter().position(|n| n == name).unwrap()).unwrap()
+}
+
+/// The folders on the left.
+async fn places_scenario(window: &AppWindow, files: &Path) {
+    let list = window.global::<PlaceList>();
+    let bookmarks = files.parent().unwrap().join("config/gtk-3.0/bookmarks");
+    let initial = ["Favorites", "Home", "Locations", "File System"];
+    until("there are places", || places(window) == initial).await;
+    assert_eq!(list.get_folder(), files.to_str().unwrap(), "the open one is marked");
+
+    // Pin the selected folder, and another one in another program.
+    click(window, "subfolder");
+    press_control(window, "d");
+    until("it is pinned", || places(window).contains(&"subfolder".to_owned())).await;
+    let uri = format!("file://{}/subfolder", files.display());
+    assert_eq!(std::fs::read_to_string(&bookmarks).unwrap(), format!("{uri}\n"));
+    std::fs::write(&bookmarks, format!("{uri}\nfile:///usr The System\n")).unwrap();
+    until("the other one is shown", || places(window)[3] == "The System").await;
+
+    // Drag it to the front, and the first one to the end.
+    list.invoke_move(3, 1);
+    until("it is first", || places(window)[2] == "The System").await;
+    list.invoke_move(2, 4);
+    until("it is last", || places(window)[3] == "The System").await;
+
+    list.invoke_open(place(window, "subfolder"));
+    until("the pin is opened", || names(window) == ["nested.jpg"]).await;
+    assert_eq!(window.get_activity(), "");
+    for name in ["subfolder", "The System"] {
+        list.invoke_remove(place(window, name));
+        until("it is no longer pinned", || !places(window).contains(&name.to_owned())).await;
+    }
+    assert_eq!(std::fs::read_to_string(&bookmarks).unwrap(), "");
+
+    // The others can only be hidden.
+    list.invoke_remove(place(window, "File System"));
+    assert_eq!(places(window), ["Favorites", "Home", "Locations"]);
+    assert!(list.get_has_hidden());
+    list.invoke_remove(place(window, "Home"));
+    assert_eq!(places(window), ["Favorites", "Locations"], "to be able to bring them back");
+    list.invoke_show_hidden();
+    assert_eq!(places(window), initial);
+    list.invoke_toggle_group(0);
+    assert_eq!(places(window), ["Favorites", "Locations", "File System"]);
+    list.invoke_toggle_group(0);
+    list.invoke_open(place(window, "Home"));
+    until("the folder is back", || names(window).len() == 5).await;
+
+    click(window, "plain.txt");
+    window.invoke_menu_pin();
+    assert!(window.get_error().contains("Only folders"));
+    window.set_error("".into());
+
+    press(window, Key::F9);
+    assert!(!window.get_places_open());
+    press(window, Key::F9);
+}
+
 async fn scenario(window: AppWindow, files: &Path) {
     until("the folder is shown", || names(&window).len() == 5).await;
     assert_eq!(
@@ -233,6 +299,7 @@ async fn scenario(window: AppWindow, files: &Path) {
         ["subfolder", "audio.mp3", "document.pdf", "photo.jpg", "plain.txt"]
     );
 
+    places_scenario(&window, files).await;
     views_scenario(&window).await;
     sidebar_scenario(&window, files).await;
     press_control(&window, "5");
@@ -326,7 +393,16 @@ fn the_window_works_end_to_end() {
     let (engine, events) = runtime.block_on(Engine::open(&data, Some(cache))).unwrap();
     let window = AppWindow::new().unwrap();
     let folder = files.to_str().unwrap().to_owned();
-    let _controller = Controller::start(window.clone_strong(), engine, events, Some(folder));
+    let controller = Controller::start(window.clone_strong(), engine, events, Some(folder));
+
+    std::fs::create_dir_all(dir.path().join("config/gtk-3.0")).unwrap();
+    controller.follow_places(Places::xdg(Xdg {
+        home: files.clone(),
+        config: dir.path().join("config"),
+        data: dir.path().join("share"),
+        mounts: "/dev/null".into(),
+        kde: false,
+    }));
 
     slint::spawn_local(async move {
         scenario(window, &files).await;

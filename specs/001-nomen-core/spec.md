@@ -191,6 +191,18 @@ Modern hardware, modern embedded databases, and modern metadata tooling make thi
 - Several selected files are edited together and undone together; differing values are shown as such and are not overwritten unless something is entered
 - Every kind of file can be described, with a sidecar where the format has no room
 
+### US-12 — Places
+**As a** file manager user,  
+**I want** my usual folders and drives beside the files at all times,  
+**so that** I can get anywhere without retracing the path.
+
+**Acceptance Criteria:**
+- The sidebar shows the system's standard folders, the folders pinned in its file manager, and mounted drives
+- It follows changes made elsewhere while Nomen is open
+- On Linux, folders can be pinned, arranged and unpinned from Nomen, and other programs see it
+- Showing it never mounts a drive or waits for one
+- Any place that isn't a pin can be hidden and brought back
+
 ---
 
 ## Non-Functional Requirements

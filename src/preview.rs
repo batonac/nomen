@@ -151,7 +151,7 @@ fn mtime(path: &Path) -> Option<u64> {
 
 /// Escaped exactly as GLib does it, or other programs would look for the
 /// thumbnail under another name.
-fn file_uri(path: &Path) -> String {
+pub fn file_uri(path: &Path) -> String {
     let mut uri = "file://".to_owned();
     for &byte in path.as_os_str().as_encoded_bytes() {
         if byte.is_ascii_alphanumeric() || b"/-._~!$&'()*+,;=:@".contains(&byte) {
