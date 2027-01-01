@@ -2,6 +2,7 @@
 //! state the window shows; slow work goes to the [`Engine`] on Tokio's
 //! threads and comes back through [`Controller::spawn`].
 
+mod frame;
 mod inspector;
 mod places;
 mod rows;
@@ -46,11 +47,13 @@ const SAVE_DELAY: Duration = Duration::from_millis(500);
 
 /// Show the window and run until it is closed.
 pub fn run(engine: Engine, events: UnboundedReceiver<Event>, folder: Option<String>) -> Result<()> {
+    frame::prepare().context("Cannot set up the window")?;
     let window = AppWindow::new().context("Cannot create the window")?;
     // Lets desktops match the window to assets/nomen.desktop and its icon.
     slint::set_xdg_app_id("nomen").context("Cannot set the application ID")?;
     let controller = Controller::start(window.clone_strong(), engine, events, folder);
     controller.follow_places(Places::detect());
+    let _frame = frame::WindowFrame::follow(&window);
     let _theme = theme::SystemTheme::follow(&window);
     let result = window.run().context("The user interface failed");
     controller.finish();

@@ -46,6 +46,7 @@ slint = { version = "1.19", default-features = false, features = [
     "renderer-femtovg",
     "renderer-software",
     "accessibility",
+    "unstable-winit-030", # for the frame of the window
 ] }
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
@@ -61,6 +62,10 @@ xattr = "1.7"
 [target.'cfg(target_os = "linux")'.dependencies]
 # For noticing mounts.
 tokio = { version = "1", features = ["net"] }
+
+# The same features as in Slint, for asking the desktop portal.
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
+zbus = { version = "5", default-features = false, features = ["async-io"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

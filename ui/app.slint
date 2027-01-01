@@ -4,10 +4,11 @@ import { Breadcrumb, Segment } from "breadcrumb.slint";
 import { ColumnData, Grid } from "grid.slint";
 import { RowData, ViewMode } from "files.slint";
 import { ColumnView, GalleryView, IconView, PaneData, PaneRow, QuickLook } from "views.slint";
+import { Frame, TitleBar, WindowButton } from "titlebar.slint";
 import { PlaceData, PlaceList, Places } from "places.slint";
 import { ChipData, DetailData, FieldData, Info, Sidebar } from "sidebar.slint";
 
-export { ChipData, ColumnData, DetailData, FieldData, Info, PaneData, PaneRow, Palette, PlaceData, PlaceList, RowData, Segment, SystemColors, Theme, ViewMode }
+export { ChipData, ColumnData, DetailData, FieldData, Frame, Info, PaneData, PaneRow, Palette, PlaceData, PlaceList, RowData, Segment, SystemColors, Theme, ViewMode, WindowButton }
 
 // A name for each mode, its icon and its shortcut, which is its place here.
 struct Mode {
@@ -21,9 +22,11 @@ export component AppWindow inherits Window {
     icon: @image-url("icons/nomen.png");
     preferred-width: 1280px;
     preferred-height: 860px;
-    min-width: 640px;
+    min-width: 720px;
     min-height: 320px;
     background: Theme.background;
+    no-frame: Frame.own;
+    resize-border-width: Frame.own && !root.maximized && !root.full-screen ? 5px : 0px;
     default-font-size: Theme.font-size;
 
     property <brush> widget-accent: Palette.accent-background;
@@ -234,7 +237,10 @@ export component AppWindow inherits Window {
             y: 0;
             width: root.width;
             height: root.height;
-            Bar {
+            TitleBar {
+                maximized: root.maximized;
+                full-screen: root.full-screen;
+                close => { root.close(); }
                 ToggleButton {
                     icon: @image-url("icons/places.svg");
                     label: "Places";
@@ -579,5 +585,15 @@ export component AppWindow inherits Window {
                 }
             }
         }
+    }
+
+    // Tells the window apart from what is behind it. Windows has a shadow.
+    if Frame.own && !Frame.windows-style && !root.maximized && !root.full-screen: Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        border-width: 1px;
+        border-color: Theme.border;
     }
 }
