@@ -1,17 +1,41 @@
 import { Palette } from "std-widgets.slint";
 
+// A colour scheme that the desktop has besides light or dark and an accent.
+export struct SystemColors {
+    background: color,
+    surface: color,
+    text: color,
+    accent: color,
+    on-accent: color,
+    error: color,
+}
+
+// The colours of the system. The ones from `Palette` follow its light or dark
+// setting and its accent colour; src/ui/theme.rs supplies the others.
 export global Theme {
-    out property <color> background: #1e1e2e;
-    out property <color> surface: #282839;
-    out property <color> border: #3a3a4e;
-    out property <color> text: #cdd6f4;
-    out property <color> muted: #9399b2;
-    out property <color> accent: #89b4fa;
-    out property <color> accent-hover: #74c7ec;
-    out property <color> hover: #ffffff0a;
-    out property <color> selection: #89b4fa33;
-    out property <color> error-background: #45243b;
-    out property <color> error-text: #f38ba8;
+    in property <bool> has-system-colors;
+    in property <SystemColors> system-colors;
+    // The accent colour that the stock widgets got from us, and the system's.
+    in-out property <color> shared-accent;
+    in-out property <color> portal-accent;
+    callback accent-changed();
+
+    out property <color> background: has-system-colors ? system-colors.background : Palette.background;
+    out property <color> surface: has-system-colors ? system-colors.surface : Palette.alternate-background;
+    out property <color> text: has-system-colors ? system-colors.text : Palette.foreground;
+    out property <color> accent: has-system-colors ? system-colors.accent : Palette.accent-background;
+    out property <color> on-accent: has-system-colors ? system-colors.on-accent : Palette.accent-foreground;
+
+    property <bool> dark: background.to-hsv().value < 0.5;
+    property <color> error: has-system-colors ? system-colors.error : dark ? #ff99a4 : #c42b1c;
+
+    out property <color> border: text.mix(background, 0.16);
+    out property <color> muted: text.mix(background, 0.68);
+    out property <color> accent-hover: accent.mix(text, 0.85);
+    out property <color> hover: text.with-alpha(0.05);
+    out property <color> selection: accent.with-alpha(0.22);
+    out property <color> error-background: error.mix(background, 0.18);
+    out property <color> error-text: error.mix(text, 0.6);
     out property <length> font-size: 13px;
     out property <length> small-font-size: 12px;
 }
@@ -51,7 +75,7 @@ export component ToolButton {
             text: root.text;
             font-size: Theme.small-font-size;
             vertical-alignment: center;
-            color: root.primary ? Theme.background : Theme.text;
+            color: root.primary ? Theme.on-accent : Theme.text;
         }
     }
 

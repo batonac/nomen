@@ -5,6 +5,7 @@
 mod inspector;
 mod rows;
 mod sidebar;
+mod theme;
 mod thumbnails;
 mod views;
 
@@ -47,6 +48,7 @@ pub fn run(engine: Engine, events: UnboundedReceiver<Event>, folder: Option<Stri
     // Lets desktops match the window to assets/nomen.desktop and its icon.
     slint::set_xdg_app_id("nomen").context("Cannot set the application ID")?;
     let controller = Controller::start(window.clone_strong(), engine, events, folder);
+    let _theme = theme::SystemTheme::follow(&window);
     let result = window.run().context("The user interface failed");
     controller.finish();
     result
