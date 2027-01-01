@@ -98,9 +98,10 @@ until you open them.
   OpenDocument and Microsoft Office files get the title, author, description and
   tags that LibreOffice and Office show as the document's properties. PDF and
   PostScript get them both as XMP and in their own older form.
-- In Matroska and WebM, and in WAV, only the tags are rewritten, however long the
-  film or recording is. Tags about a single track, chapter or season are left
-  alone. Live recordings that don't know their own length can't hold any.
+- In MP4, MOV, Matroska, WebM and WAV only the tags are rewritten, and the video or
+  sound is never loaded, however long it is. Tags about a single track, chapter or
+  season of a Matroska file are left alone. Live recordings in Matroska or WebM
+  that don't know their own length can't hold any.
 - Ratings of music are the ones that Windows and many players show. Its tags are
   in a field named `KEYWORDS`.
 - Nomen never puts files next to yours. What a format has no room for, such as

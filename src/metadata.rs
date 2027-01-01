@@ -8,6 +8,7 @@
 pub mod documents;
 mod id3;
 pub mod matroska;
+pub mod mp4;
 mod music;
 mod pages;
 pub mod wav;
@@ -187,9 +188,17 @@ impl Metadata {
                 changed = true;
             }
         }
-        let source = if changed { &first.0 } else { &target };
+        let movie = mp4::Movie::read(&target)?;
+        if let Some(movie) = &movie {
+            fs::write(&first.0, movie.without_video()?).map_err(|e| describe(path, &e))?;
+        }
+        let source = if changed || movie.is_some() { &first.0 } else { &target };
         if !others.is_empty() && self.write_tags(source, &temp.0, &others)? {
             changed = true;
+            if let Some(movie) = movie {
+                let parts = fs::read(&temp.0).map_err(|e| describe(path, &e))?;
+                movie.merge(&parts, &target, &temp.0)?;
+            }
         } else if changed {
             fs::rename(&first.0, &temp.0).map_err(|e| describe(path, &e))?;
         }
