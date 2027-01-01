@@ -210,7 +210,7 @@ pub fn column_for_tag(tag: &Tag, path: &Path) -> Option<ColumnSpec> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::metadata::Metadata;
+    use crate::metadata::{Metadata, mp4};
 
     /// The point of this module: whatever it offers can be saved and is then
     /// found in the same place.
@@ -228,6 +228,8 @@ mod tests {
             ("print.ps", FileKind::Document),
             ("plain.txt", FileKind::Document),
             ("clip.mkv", FileKind::Video),
+            ("film.mp4", FileKind::Video),
+            ("song.m4a", FileKind::Audio),
             ("song.mka", FileKind::Audio),
             ("song.wav", FileKind::Audio),
             ("clip.avi", FileKind::Video),
@@ -240,6 +242,8 @@ mod tests {
                 std::fs::create_dir(&path).unwrap();
             } else if documents::is_document(&path) {
                 documents::samples::create(&path);
+            } else if name.contains(".m4") || name.contains(".mp4") {
+                std::fs::write(&path, mp4::samples::film(&["moov", "mdat"])).unwrap();
             } else if name.contains(".mk") {
                 matroska::samples::create(&path);
             } else if name == "song.wav" {
