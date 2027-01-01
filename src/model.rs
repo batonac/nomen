@@ -28,10 +28,9 @@ impl FileKind {
             "mp4" | "mkv" | "avi" | "mov" | "wmv" | "flv" | "webm" | "m4v" | "ts" | "mts"
             | "m2ts" | "mpg" | "mpeg" | "3gp" | "ogv" | "vob" => Self::Video,
             "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "odt" | "ods" | "odp"
-            | "txt" | "md" | "rtf" | "csv" | "json" | "xml" | "html" | "htm" | "tex" | "epub"
-            | "odg" | "mobi" | "cbz" | "cbr" | "djvu" | "eps" | "ps" | "pages" | "numbers" => {
-                Self::Document
-            }
+            | "txt" | "md" | "markdown" | "rtf" | "csv" | "json" | "xml" | "html" | "htm"
+            | "tex" | "epub" | "odg" | "mobi" | "cbz" | "cbr" | "djvu" | "eps" | "ps" | "pages"
+            | "numbers" => Self::Document,
             _ => Self::Other,
         }
     }

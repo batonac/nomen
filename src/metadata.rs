@@ -7,6 +7,7 @@
 
 pub mod documents;
 mod epub;
+pub mod front_matter;
 mod id3;
 pub mod matroska;
 pub mod mp4;
@@ -66,6 +67,9 @@ impl Metadata {
                 }
                 None => tags.extend(found),
             }
+            if front_matter::is_markdown(path) {
+                tags.extend(front_matter::read(path));
+            }
         }
 
         // The first value of a tag wins: the main image's over its
@@ -116,6 +120,9 @@ impl Metadata {
         }
         if documents::is_document(path) {
             return write_document(path, writes);
+        }
+        if front_matter::is_markdown(path) {
+            return write_front_matter(path, writes);
         }
         if matroska::is_matroska(path) {
             let possible =
@@ -298,6 +305,24 @@ fn rewrite_document(path: &Path, writes: &[TagWrite]) -> Result<(), String> {
         }
     }
     temp.replace(&target).map_err(|e| describe(path, &e))
+}
+
+/// The text itself changes, and so does its time of modification.
+fn write_front_matter(path: &Path, writes: &[TagWrite]) -> Vec<Result<(), String>> {
+    let possible = |w: &TagWrite| match w.namespace.as_str() {
+        "XMP" => front_matter::is_key(&w.key),
+        namespace => namespace == front_matter::NAMESPACE,
+    };
+    let all: Vec<TagWrite> = writes.iter().filter(|w| possible(w)).cloned().collect();
+    let rewrite = || {
+        let target = fs::canonicalize(path).map_err(|e| describe(path, &e))?;
+        let temp = TempFile::beside(&target);
+        front_matter::write(&target, &temp.0, &all)?;
+        temp.replace(&target).map_err(|e| describe(path, &e))
+    };
+    let outcome = if all.is_empty() { Ok(()) } else { rewrite() };
+    let result = |w: &TagWrite| if possible(w) { outcome.clone() } else { Err(no_room(w)) };
+    writes.iter().map(result).collect()
 }
 
 /// What LibreOffice or Microsoft Office leave next to a document while it is
