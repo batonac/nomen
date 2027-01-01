@@ -20,15 +20,16 @@ impl FileKind {
         let ext = path.extension().and_then(|e| e.to_str()).map(str::to_lowercase);
         match ext.as_deref().unwrap_or_default() {
             "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "tiff" | "tif" | "svg" | "heic"
-            | "heif" | "avif" | "raw" | "cr2" | "cr3" | "nef" | "arw" | "dng" | "orf" | "rw2" => {
-                Self::Image
-            }
-            "mp3" | "flac" | "wav" | "aac" | "ogg" | "opus" | "m4a" | "wma" | "aiff" | "alac" => {
-                Self::Audio
-            }
-            "mp4" | "mkv" | "avi" | "mov" | "wmv" | "flv" | "webm" | "m4v" | "ts" => Self::Video,
+            | "heif" | "avif" | "jxl" | "jp2" | "ico" | "icns" | "tga" | "qoi" | "exr" | "psd"
+            | "xcf" | "kra" | "ora" | "raw" | "cr2" | "cr3" | "nef" | "arw" | "dng" | "orf"
+            | "rw2" => Self::Image,
+            "mp3" | "flac" | "wav" | "aac" | "ogg" | "opus" | "m4a" | "wma" | "aiff" | "aif"
+            | "ape" | "alac" => Self::Audio,
+            "mp4" | "mkv" | "avi" | "mov" | "wmv" | "flv" | "webm" | "m4v" | "ts" | "mts"
+            | "m2ts" | "mpg" | "mpeg" | "3gp" | "ogv" | "vob" => Self::Video,
             "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "odt" | "ods" | "odp"
-            | "txt" | "md" | "rtf" | "csv" | "json" | "xml" | "html" | "htm" | "tex" | "epub" => {
+            | "txt" | "md" | "rtf" | "csv" | "json" | "xml" | "html" | "htm" | "tex" | "epub"
+            | "odg" | "mobi" | "cbz" | "cbr" | "djvu" | "eps" | "ps" | "pages" | "numbers" => {
                 Self::Document
             }
             _ => Self::Other,

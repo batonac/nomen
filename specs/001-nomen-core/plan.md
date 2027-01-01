@@ -44,7 +44,7 @@ ui/*.slint ── src/ui.rs (controller, UI thread)
 
 **Index** (`src/db.rs`, `src/index/`). Opening a folder lists it from disk at once, shows what the index already knows, and then extracts the files that have changed since. A watcher does the same for changes made by other programs. Each task writes in its own `BEGIN CONCURRENT` transaction and retries on conflict.
 
-**Fields and previews** (`src/fields.rs`, `src/preview.rs`). `fields.rs` decides which fields the sidebar offers for a kind of file and which tag holds each of them, falling back to a sidecar. `preview.rs` draws images, SVG and PDF or takes the picture contained in a file, and shares thumbnails through the freedesktop cache.
+**Fields and previews** (`src/fields.rs`, `src/preview.rs`). `fields.rs` decides which fields the sidebar offers for a kind of file and which tag holds each of them, falling back to a sidecar. `preview.rs` draws images, SVG, PDF and text or takes the picture contained in a file, and shares thumbnails through the freedesktop cache. `src/thumbnailer.rs` asks the system for the rest: installed thumbnailers on Linux, sandboxed with Bubblewrap where possible; the shell on Windows; Quick Look on macOS. The latter two are asked first, as they know everything Nomen does. A file that a Linux thumbnailer fails on is remembered in the cache until it changes.
 
 **Write-back** (`src/index/writer.rs`). An edit changes the index and joins `write_queue` in one transaction. The writer combines the queued edits of a file into one rewrite. Afterwards the file is read again, so that a failed edit disappears from the index and the user is told. Edits left in the queue by a crash are completed at the next start. Writing a file and moving files exclude each other, so that sidecars stay with their files.
 
@@ -62,7 +62,8 @@ ui/*.slint ── src/ui.rs (controller, UI thread)
 
 -   Stars, tag chips and check boxes are in the sidebar only; the spreadsheet edits them as text, which is checked. Dates have no calendar
 -   Columns are reordered from the heading's menu, not by dragging; they cannot be hidden or frozen
--   No thumbnails for videos unless another program made them or the file contains a cover
+-   On Linux, thumbnails of videos need an installed thumbnailer, such as ffmpegthumbnailer
+-   KDE's own thumbnail plugins are not used, as they only work inside KDE programs
 -   No drag and drop, selection rectangle, copy and paste of files, or sidebar with places and devices
 -   Column sets apply to one folder and cannot be extended to its subfolders
 -   *Show in File Manager* opens the folder but does not select the file

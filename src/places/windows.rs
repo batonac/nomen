@@ -55,10 +55,10 @@ pub fn watch_drives(changed: impl Fn() + Send + 'static) -> tokio::task::JoinHan
 }
 
 /// COM for the current thread, which the shell's objects need.
-struct Com;
+pub(crate) struct Com;
 
 impl Com {
-    fn start() -> Result<Self> {
+    pub(crate) fn start() -> Result<Self> {
         // SAFETY: undone by the destructor, on the same thread.
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok()?;
         Ok(Self)

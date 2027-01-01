@@ -66,11 +66,10 @@ struct Inner {
 
 impl Engine {
     /// Open the index in `data_dir` and resume any edits that had not been
-    /// written when Nomen last exited. `cache_dir` is where the desktop keeps
-    /// its thumbnails; without it there are none to share.
+    /// written when Nomen last exited.
     pub async fn open(
         data_dir: &Path,
-        cache_dir: Option<PathBuf>,
+        previews: Previews,
     ) -> Result<(Self, mpsc::UnboundedReceiver<Event>)> {
         let (events, receiver) = mpsc::unbounded_channel();
         let engine = Self {
@@ -82,7 +81,7 @@ impl Engine {
                 tree_job: AtomicU64::new(0),
                 watch: Mutex::default(),
                 expanded: Mutex::default(),
-                previews: Arc::new(Previews::new(cache_dir)),
+                previews: Arc::new(previews),
                 queue_changed: Notify::new(),
                 moves: writer::Moves::default(),
                 undo: Mutex::default(),

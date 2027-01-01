@@ -113,6 +113,26 @@ changes with them while it is open:
 For Noctalia, turn on its GTK 3, GTK 4 or KDE colour scheme template (Settings →
 Templates). Without one Nomen only learns whether Noctalia is light or dark.
 
+### Thumbnails
+
+Nomen draws images, SVG, PDF and text itself, and shows the pictures that other
+files contain: album covers, camera previews, book covers, comics, and the
+thumbnails stored in office documents. The system adds what it knows:
+
+| System | Source |
+| --- | --- |
+| Linux | The thumbnailers that programs install for file managers, found in `thumbnailers` in the XDG data folders |
+| Windows | The shell, with the same thumbnails as Explorer |
+| macOS | Quick Look, with the extensions of installed programs |
+
+For videos on Linux, install `ffmpegthumbnailer` or `totem`. Thumbnailers run
+without network access and can read no other files of yours if
+[Bubblewrap](https://github.com/containers/bubblewrap) is installed and allowed
+to create namespaces; otherwise they run unconfined.
+
+Thumbnails are shared with other programs through the desktop's own cache in
+`~/.cache/thumbnails`.
+
 ## How it is put together
 
 | | |
@@ -124,6 +144,7 @@ Templates). Without one Nomen only learns whether Noctalia is light or dark.
 | `src/db.rs` | The index: schema, queries, search |
 | `src/fields.rs` | Which fields the sidebar offers, and the tag for each |
 | `src/preview.rs` | Thumbnails and larger previews |
+| `src/thumbnailer.rs` | Thumbnails made by the system |
 | `src/metadata.rs` | Embedded tags, sidecars and extended attributes |
 
 The database runs in Turso's MVCC mode. Indexers, the file writer and the UI
@@ -137,10 +158,6 @@ Two consequences to know about:
   does not build with full-text search. Everything in the index except columns,
   views and settings can be rebuilt from the files.
 - SQLite tools cannot open a database in MVCC mode. Use Turso's own shell.
-
-Thumbnails are shared with other programs through the desktop's own cache in
-`~/.cache/thumbnails`. Videos have one if another program made it, or if the
-file contains a cover.
 
 To look at the running window without a display, build with
 `SLINT_EMIT_DEBUG_INFO=1 cargo run --features slint/mcp` and set

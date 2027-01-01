@@ -69,6 +69,11 @@
           # nixpkgs makes zstd-sys use the system's zstd.
           buildInputs = [ pkgs.zstd ] ++ lib.optionals pkgs.stdenv.isLinux [ pkgs.fontconfig ];
 
+          # For running the thumbnailers of other programs safely.
+          env = lib.optionalAttrs pkgs.stdenv.isLinux {
+            NOMEN_BWRAP = lib.getExe pkgs.bubblewrap;
+          };
+
           # CI runs the tests. Some need extended attributes, which the
           # build sandbox may not have.
           doCheck = false;
