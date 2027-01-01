@@ -6,6 +6,8 @@
 //! does. All functions here block.
 
 pub mod documents;
+mod id3;
+mod music;
 mod pages;
 
 use std::collections::HashSet;
@@ -71,13 +73,15 @@ impl Metadata {
     fn extract(&self, path: &Path) -> Result<Vec<Tag>, String> {
         let found =
             self.with_engine(|engine| engine.extract_info(path)).map_err(|e| e.to_string())?;
-        Ok(found
+        let mut tags = found
             .into_iter()
             .filter(|t| t.group.family0 != "ExifTool" && t.group.family1 != "System")
             .filter(|t| !t.print_value.starts_with("(Binary data"))
             .map(|t| Tag { namespace: t.group.family0, key: t.name, value: t.print_value })
             .filter(|t| !t.value.is_empty())
-            .collect())
+            .collect();
+        music::normalise(&mut tags);
+        Ok(tags)
     }
 
     /// Apply `writes` to `path` and return an error, if any, for each.
@@ -110,38 +114,38 @@ impl Metadata {
     fn write_embedded(&self, path: &Path, writes: &[TagWrite]) -> Result<(), String> {
         // Edit what a symlink points to rather than replacing the link.
         let target = fs::canonicalize(path).map_err(|e| describe(path, &e))?;
-        let temp = TempFile::beside(&target);
+        let (temp, first) = (TempFile::beside(&target), TempFile::named(&target, "id3-"));
         let pages = pages::format(&target);
         let writes = &pages::with_twins(pages, writes)[..];
         if pages.is_some_and(|format| format.is_signed(&target)) {
             return Err(SIGNED.into());
         }
 
-        let (written, warnings) = self.with_engine(|engine| {
-            for write in writes {
-                let tag = format!("{}:{}", write.namespace, write.key);
-                match &write.value {
-                    Some(value) if write.is_list => {
-                        for item in split_tags(value) {
-                            engine.set_new_value(&tag, Some(item));
-                        }
-                    }
-                    value => engine.set_new_value(&tag, value.as_deref()),
-                }
+        let (ours, others): (Vec<&TagWrite>, Vec<&TagWrite>) =
+            writes.iter().partition(|w| music::is_ours(w));
+        let mut changed = false;
+        let in_id3 = writes.iter().any(|w| w.namespace == "ID3");
+        if in_id3 {
+            let file = fs::read(&target).map_err(|e| describe(path, &e))?;
+            if !ours.is_empty() || id3::is_unsynchronised(&file) {
+                let new = id3::write(&file, &ours)?;
+                fs::write(&first.0, new).map_err(|e| describe(path, &e))?;
+                changed = true;
             }
-            (engine.write_info(&target, &temp.0), engine.write_warnings())
-        });
-        let changed = written.map_err(|e| e.to_string())?;
-        if let Some(warning) = warnings.iter().find(|w| !w.starts_with("[minor]")) {
-            return Err(warning.clone());
+        }
+        let source = if changed { &first.0 } else { &target };
+        if !others.is_empty() && self.write_tags(source, &temp.0, &others)? {
+            changed = true;
+        } else if changed {
+            fs::rename(&first.0, &temp.0).map_err(|e| describe(path, &e))?;
         }
         // Tags that a format has no room for are skipped without a warning.
         let before = self.extract(&target).unwrap_or_default();
-        let after = if changed == 0 { before.clone() } else { self.extract(&temp.0)? };
+        let after = if changed { self.extract(&temp.0)? } else { before.clone() };
         if let Some(lost) = writes.iter().find(|w| !took_effect(w, &before, &after)) {
             return Err(no_room(lost));
         }
-        if changed == 0 {
+        if !changed {
             return Ok(());
         }
         // A picture or song itself is the same as before, and often sorted by
@@ -152,6 +156,35 @@ impl Metadata {
         };
         let keep = if pages.is_some() { Ok(()) } else { keep_time() };
         keep.and_then(|()| temp.replace(&target)).map_err(|e| describe(path, &e))
+    }
+
+    /// Have ExifTool write a changed copy of `from`. Returns whether there was
+    /// anything to change; if not there may be no copy.
+    fn write_tags(&self, from: &Path, to: &Path, writes: &[&TagWrite]) -> Result<bool, String> {
+        let (written, warnings) = self.with_engine(|engine| {
+            for write in writes {
+                let tag = format!("{}:{}", write.namespace, write.key);
+                match music::stored(write) {
+                    Some(value) if write.is_list && write.namespace != "Vorbis" => {
+                        for item in split_tags(&value) {
+                            engine.set_new_value(&tag, Some(item));
+                        }
+                    }
+                    value => engine.set_new_value(&tag, value.as_deref()),
+                }
+            }
+            (engine.write_info(from, to), engine.write_warnings())
+        });
+        let changed = written.map_err(|e| e.to_string())?;
+        match warnings.into_iter().find(|w| !w.starts_with("[minor]")) {
+            Some(warning) => Err(warning),
+            None if changed > 0 => Ok(true),
+            // Removing the year from a tag of version 2.4 isn't counted.
+            None if writes.iter().any(|w| w.namespace == "ID3") => {
+                Ok(to.is_file() && fs::read(from).ok() != fs::read(to).ok())
+            }
+            None => Ok(false),
+        }
     }
 }
 
@@ -243,8 +276,12 @@ struct TempFile(PathBuf);
 
 impl TempFile {
     fn beside(target: &Path) -> Self {
+        Self::named(target, "")
+    }
+
+    fn named(target: &Path, prefix: &str) -> Self {
         let name = target.file_name().unwrap_or_default().to_string_lossy();
-        let temp = target.with_file_name(format!(".nomen-{}-{name}", std::process::id()));
+        let temp = target.with_file_name(format!(".nomen-{prefix}{}-{name}", std::process::id()));
         // Left over from a crash, if it exists at all.
         let _ = fs::remove_file(&temp);
         Self(temp)
@@ -502,6 +539,51 @@ mod tests {
                 let computed = ["PageCount", "Duration", "AudioBitrate", "CompressorName"]
                     .contains(&column.key.as_str());
                 assert_eq!(result[0].is_err(), computed, "{file} {}: {result:?}", column.key);
+            }
+        }
+    }
+
+    #[test]
+    fn music_has_ratings_and_keywords() {
+        let mut flac = b"fLaC\x80\0\0\x22\x10\0\x10\0\0\0\0\0\0\0\x0a\xc4\x40\xf0\0\0\0\0".to_vec();
+        flac.resize(42, 0);
+        let (dir, mp3) = fixture("audio.mp3");
+        let path = dir.path().join("song.flac");
+        fs::write(&path, flac).unwrap();
+        for (path, namespace) in [(&mp3, "ID3"), (&path, "Vorbis")] {
+            let (rating, keywords) =
+                (format!("{namespace}:Rating"), format!("{namespace}:Keywords"));
+            for (stars, words) in [("4", "sea, sün"), ("2", "sky"), ("", "")] {
+                // At once with one that is written in another way.
+                let title = set(&format!("{namespace}:Title"), "T");
+                let writes = [set(&rating, stars), set(&keywords, words), title];
+                let results = Metadata::default().write(path, WriteDest::Embedded, &writes);
+                assert_eq!(results, [Ok(()), Ok(()), Ok(())], "{namespace} {stars}");
+                assert_eq!(get(path, &rating).unwrap_or_default(), stars);
+                assert_eq!(get(path, &keywords).unwrap_or_default(), words);
+                assert_eq!(get(path, &format!("{namespace}:Title")).as_deref(), Some("T"));
+            }
+        }
+        assert_eq!(files_in(&dir), 2, "temporary files were left behind");
+    }
+
+    #[test]
+    fn the_year_is_found_in_every_version_of_id3() {
+        let (_dir, path) = fixture("audio.mp3");
+        for version in [3, 4] {
+            let date = b"\x001999-05-06";
+            let name = if version == 3 { b"TYER" } else { b"TDRC" };
+            let date = if version == 3 { &date[..5] } else { &date[..] };
+            let size = u8::try_from(date.len()).unwrap();
+            let head = [b"ID3".as_slice(), &[version, 0, 0, 0, 0, 0, size + 10]].concat();
+            let tag = [&head, &name[..], &[0, 0, 0, size, 0, 0], date, b"\xff\xfb\x90\0"].concat();
+            fs::write(&path, [tag, vec![0; 413]].concat()).unwrap();
+            assert_eq!(get(&path, "ID3:Year").as_deref(), Some("1999"), "2.{version}");
+            for year in ["2001", ""] {
+                let result =
+                    Metadata::default().write(&path, WriteDest::Embedded, &[set("ID3:Year", year)]);
+                assert_eq!(result, [Ok(())], "2.{version}");
+                assert_eq!(get(&path, "ID3:Year").unwrap_or_default(), year, "2.{version}");
             }
         }
     }

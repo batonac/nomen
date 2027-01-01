@@ -106,11 +106,11 @@ fn family(path: &Path) -> Family {
     let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_lowercase();
     match extension.as_str() {
         "jpg" | "jpeg" | "png" | "webp" | "tif" | "tiff" => Family::Exif,
-        "gif" | "avif" | "heic" | "heif" | "jp2" | "pdf" | "ai" | "ps" | "eps" | "epsf"
-        | "epsi" => Family::Xmp,
+        "gif" | "avif" | "heic" | "heif" | "jp2" | "psd" | "psb" | "pdf" | "ai" | "ps" | "eps"
+        | "epsf" | "epsi" => Family::Xmp,
         "mp3" | "aiff" | "aif" => Family::Id3,
-        "flac" | "ogg" | "opus" => Family::Vorbis,
-        "mp4" | "m4v" | "m4a" | "mov" => Family::QuickTime,
+        "flac" | "ogg" | "oga" | "opus" => Family::Vorbis,
+        "mp4" | "m4v" | "m4a" | "mov" | "3gp" => Family::QuickTime,
         _ if documents::is_document(path) => Family::Office,
         _ => Family::Opaque,
     }
@@ -147,6 +147,10 @@ pub fn column_for(field: Field, path: &Path, kind: FileKind) -> ColumnSpec {
         (Family::Id3, Track) => Some(("ID3", "Track")),
         (Family::Id3, Genre) => Some(("ID3", "Genre")),
         (Family::Id3, Year) => Some(("ID3", "Year")),
+        (Family::Id3, Tags) => Some(("ID3", "Keywords")),
+        (Family::Id3, Rating) => Some(("ID3", "Rating")),
+        (Family::Vorbis, Tags) => Some(("Vorbis", "Keywords")),
+        (Family::Vorbis, Rating) => Some(("Vorbis", "Rating")),
         (Family::Vorbis, Title) => Some(("Vorbis", "Title")),
         (Family::Vorbis, Creator) => Some(("Vorbis", "Artist")),
         (Family::Vorbis, Album) => Some(("Vorbis", "Album")),

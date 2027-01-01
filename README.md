@@ -98,6 +98,8 @@ until you open them.
   OpenDocument and Microsoft Office files get the title, author, description and
   tags that LibreOffice and Office show as the document's properties. PDF and
   PostScript get them both as XMP and in their own older form.
+- Ratings of music are the ones that Windows and many players show. Its tags are
+  in a field named `KEYWORDS`.
 - Nomen never puts files next to yours. What a format has no room for, such as
   the title of a text file or the rating of an office document, becomes an
   extended attribute, and the sidebar says so: it stays behind when the file is
