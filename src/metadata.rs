@@ -7,8 +7,10 @@
 
 pub mod documents;
 mod id3;
+pub mod matroska;
 mod music;
 mod pages;
+pub mod wav;
 
 use std::collections::HashSet;
 use std::fs;
@@ -81,6 +83,15 @@ impl Metadata {
             .filter(|t| !t.value.is_empty())
             .collect();
         music::normalise(&mut tags);
+        if wav::is_wav(path) {
+            wav::fill_in(path, &mut tags);
+        } else if matroska::is_matroska(path)
+            && let Some(known) = matroska::read(path)
+        {
+            // ExifTool doesn't tell apart what they are about.
+            tags.retain(|t| t.namespace != matroska::NAMESPACE || !matroska::is_key(&t.key));
+            tags.extend(known);
+        }
         Ok(tags)
     }
 
@@ -97,6 +108,15 @@ impl Metadata {
         if documents::is_document(path) {
             return write_document(path, writes);
         }
+        if matroska::is_matroska(path) {
+            let possible =
+                |w: &TagWrite| w.namespace == matroska::NAMESPACE && matroska::is_key(&w.key);
+            return self.write_to_copy(path, writes, possible, matroska::write);
+        }
+        if wav::is_wav(path) {
+            let possible = |w: &TagWrite| w.namespace == "ID3" && wav::is_key(&w.key);
+            return self.write_to_copy(path, writes, possible, wav::write);
+        }
         // Usually everything fits in one rewrite of the file. Otherwise go
         // one by one to find out which of the writes is at fault.
         match self.write_embedded(path, writes) {
@@ -106,6 +126,40 @@ impl Metadata {
                 writes.iter().map(|w| self.write_embedded(path, std::slice::from_ref(w))).collect()
             }
         }
+    }
+
+    /// Have `write` change a copy of the file, which then takes its place. That
+    /// is for files that can be too large to be loaded.
+    fn write_to_copy(
+        &self,
+        path: &Path,
+        writes: &[TagWrite],
+        possible: impl Fn(&TagWrite) -> bool,
+        write: impl Fn(&Path, &[TagWrite]) -> Result<(), String>,
+    ) -> Vec<Result<(), String>> {
+        let all: Vec<TagWrite> = writes.iter().filter(|w| possible(w)).cloned().collect();
+        let rewrite = || {
+            let target = fs::canonicalize(path).map_err(|e| describe(path, &e))?;
+            let temp = TempFile::beside(&target);
+            // Without the permissions, which could forbid changing it. Takes no
+            // time and space where the file system can share the contents.
+            let copy = || {
+                let mut new = fs::File::create(&temp.0)?;
+                io::copy(&mut fs::File::open(&target)?, &mut new)
+            };
+            copy().map_err(|e| describe(path, &e))?;
+            write(&temp.0, &all)?;
+            let (before, after) = (self.extract(&target)?, self.extract(&temp.0)?);
+            if let Some(lost) = all.iter().find(|w| !took_effect(w, &before, &after)) {
+                return Err(no_room(lost));
+            }
+            keep_time(&target, &temp.0)
+                .and_then(|()| temp.replace(&target))
+                .map_err(|e| describe(path, &e))
+        };
+        let outcome = if all.is_empty() { Ok(()) } else { rewrite() };
+        let result = |w: &TagWrite| if possible(w) { outcome.clone() } else { Err(no_room(w)) };
+        writes.iter().map(result).collect()
     }
 
     /// Rewrite `path` with the new tags. The new version is completed next to
@@ -150,11 +204,7 @@ impl Metadata {
         }
         // A picture or song itself is the same as before, and often sorted by
         // its date. Documents get a new one from every program.
-        let keep_time = || -> io::Result<()> {
-            let modified = fs::metadata(&target)?.modified()?;
-            fs::File::options().write(true).open(&temp.0)?.set_modified(modified)
-        };
-        let keep = if pages.is_some() { Ok(()) } else { keep_time() };
+        let keep = if pages.is_some() { Ok(()) } else { keep_time(&target, &temp.0) };
         keep.and_then(|()| temp.replace(&target)).map_err(|e| describe(path, &e))
     }
 
@@ -255,6 +305,11 @@ fn other_property(mut tag: Tag) -> Option<Tag> {
         _ => {}
     }
     Some(tag)
+}
+
+fn keep_time(from: &Path, to: &Path) -> io::Result<()> {
+    let modified = fs::metadata(from)?.modified()?;
+    fs::File::options().write(true).open(to)?.set_modified(modified)
 }
 
 /// Whether `write` shows in the tags of the new version of a file. Values may

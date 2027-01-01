@@ -23,8 +23,8 @@ impl FileKind {
             | "heif" | "avif" | "jxl" | "jp2" | "ico" | "icns" | "tga" | "qoi" | "exr" | "psd"
             | "xcf" | "kra" | "ora" | "raw" | "cr2" | "cr3" | "nef" | "arw" | "dng" | "orf"
             | "rw2" => Self::Image,
-            "mp3" | "flac" | "wav" | "aac" | "ogg" | "opus" | "m4a" | "wma" | "aiff" | "aif"
-            | "ape" | "alac" => Self::Audio,
+            "mp3" | "flac" | "wav" | "aac" | "ogg" | "opus" | "m4a" | "mka" | "wma" | "aiff"
+            | "aif" | "ape" | "alac" => Self::Audio,
             "mp4" | "mkv" | "avi" | "mov" | "wmv" | "flv" | "webm" | "m4v" | "ts" | "mts"
             | "m2ts" | "mpg" | "mpeg" | "3gp" | "ogv" | "vob" => Self::Video,
             "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "odt" | "ods" | "odp"

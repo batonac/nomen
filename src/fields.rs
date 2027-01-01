@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use crate::metadata::documents;
+use crate::metadata::{documents, matroska};
 use crate::model::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +95,7 @@ enum Family {
     Id3,
     Vorbis,
     QuickTime,
+    Matroska,
     /// Has properties for some fields, which are known by their XMP names.
     Office,
     /// Nothing can be written into these. Raw photos could be, but every
@@ -108,9 +109,10 @@ fn family(path: &Path) -> Family {
         "jpg" | "jpeg" | "png" | "webp" | "tif" | "tiff" => Family::Exif,
         "gif" | "avif" | "heic" | "heif" | "jp2" | "psd" | "psb" | "pdf" | "ai" | "ps" | "eps"
         | "epsf" | "epsi" => Family::Xmp,
-        "mp3" | "aiff" | "aif" => Family::Id3,
+        "mp3" | "aiff" | "aif" | "wav" => Family::Id3,
         "flac" | "ogg" | "oga" | "opus" => Family::Vorbis,
         "mp4" | "m4v" | "m4a" | "mov" | "3gp" => Family::QuickTime,
+        "mkv" | "mka" | "webm" => Family::Matroska,
         _ if documents::is_document(path) => Family::Office,
         _ => Family::Opaque,
     }
@@ -157,6 +159,15 @@ pub fn column_for(field: Field, path: &Path, kind: FileKind) -> ColumnSpec {
         (Family::Vorbis, Track) => Some(("Vorbis", "TrackNumber")),
         (Family::Vorbis, Genre) => Some(("Vorbis", "Genre")),
         (Family::Vorbis, Year) => Some(("Vorbis", "Date")),
+        (Family::Matroska, Title) => Some(("Matroska", "Title")),
+        (Family::Matroska, Creator) => Some(("Matroska", "Artist")),
+        (Family::Matroska, Album) => Some(("Matroska", "Album")),
+        (Family::Matroska, Track) => Some(("Matroska", "PartNumber")),
+        (Family::Matroska, Genre) => Some(("Matroska", "Genre")),
+        (Family::Matroska, Year) => Some(("Matroska", "DateReleased")),
+        (Family::Matroska, Description) => Some(("Matroska", "Description")),
+        (Family::Matroska, Tags) => Some(("Matroska", "Keywords")),
+        (Family::Matroska, Rating) => Some(("Matroska", "Rating")),
         (Family::QuickTime, Title) => Some(("QuickTime", "Title")),
         (Family::QuickTime, Creator) => Some(("QuickTime", "Artist")),
         (Family::QuickTime, Album) => Some(("QuickTime", "Album")),
@@ -179,6 +190,7 @@ pub fn column_for_tag(tag: &Tag, path: &Path) -> Option<ColumnSpec> {
         USER_NAMESPACE => WriteDest::Xattr,
         "XMP" if !holds_xmp(path, &tag.key) => return None,
         "XMP" | "EXIF" | "IPTC" | "ID3" | "Vorbis" | "PDF" => WriteDest::Embedded,
+        "Matroska" if matroska::is_key(&tag.key) => WriteDest::Embedded,
         // Mostly the structure of the video itself.
         "QuickTime" if ["Title", "Artist", "Album", "Genre", "Comment"].contains(&&*tag.key) => {
             WriteDest::Embedded
@@ -216,7 +228,9 @@ mod tests {
             ("print.ps", FileKind::Document),
             ("plain.txt", FileKind::Document),
             ("clip.mkv", FileKind::Video),
+            ("song.mka", FileKind::Audio),
             ("song.wav", FileKind::Audio),
+            ("clip.avi", FileKind::Video),
             ("raw.nef", FileKind::Image),
             ("subfolder", FileKind::Folder),
         ] {
@@ -226,6 +240,10 @@ mod tests {
                 std::fs::create_dir(&path).unwrap();
             } else if documents::is_document(&path) {
                 documents::samples::create(&path);
+            } else if name.contains(".mk") {
+                matroska::samples::create(&path);
+            } else if name == "song.wav" {
+                crate::metadata::wav::samples::create(&path);
             } else if name.ends_with("ps") {
                 std::fs::write(&path, "%!PS-Adobe-3.0\n%%EndComments\nshowpage\n%%EOF\n").unwrap();
             } else if fixtures.join(name).exists() {
