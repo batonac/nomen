@@ -14,6 +14,9 @@ With Nix, including a menu entry on Linux:
 nix profile install github:batonac/nomen
 ```
 
+Nix asks whether to use the binary cache at `nomen.cachix.org`; accept it to
+download Nomen instead of compiling it. CI fills the cache for x86-64 Linux.
+
 ## Developing
 
 ```sh
