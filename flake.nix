@@ -105,6 +105,7 @@
           packages = with pkgs; [
             rustToolchain
             pkg-config
+            commitlint
           ] ++ runtimeLibs;
 
           env.LD_LIBRARY_PATH = lib.makeLibraryPath runtimeLibs;

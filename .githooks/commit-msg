@@ -1,0 +1,6 @@
+#!/bin/sh
+# Turn on with: git config core.hooksPath .githooks
+if command -v commitlint >/dev/null; then
+    exec commitlint --edit "$1"
+fi
+echo "commitlint is missing, so CI will check this message: use 'nix develop'" >&2

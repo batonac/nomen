@@ -28,6 +28,23 @@ cargo test
 Without an argument Nomen opens the last folder. Its index lives in `~/.nomen`;
 set `NOMEN_DATA_DIR` to use another place, for example while developing.
 
+### Commits and releases
+
+Commit messages and titles of pull requests follow
+[Conventional Commits](https://www.conventionalcommits.org), with Angular's
+types: `build`, `chore`, `ci`, `docs`, `feat`, `fix`, `perf`, `refactor`,
+`revert`, `style` and `test`. CI checks them with commitlint. To have Git check
+them as you commit, run this once, and commit from the development shell:
+
+```sh
+git config core.hooksPath .githooks
+```
+
+release-please keeps a pull request open with the next version and its
+changelog. Merging it tags the version and publishes a release on GitHub. Until
+1.0, `feat` and breaking changes raise the minor version, and `fix` the patch
+version.
+
 ## Using it
 
 There are five views: **Icons**, **List** with folders that expand in place,
