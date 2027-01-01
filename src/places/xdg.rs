@@ -10,19 +10,19 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::ops::Range;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use super::{Group, Kind, Place};
+use crate::mounts::{Mount, Mounts};
 use crate::preview::file_uri;
 
-#[cfg(not(any(windows, target_os = "macos")))]
-const MOUNTS: &str = "/proc/self/mountinfo";
-/// Where drives are mounted by desktops and administrators.
-const DRIVES: [&str; 3] = ["/run/media", "/media", "/mnt"];
 const NEW_KDE: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE xbel>\n\
     <xbel xmlns:bookmark=\"http://www.freedesktop.org/standards/desktop-bookmarks\">\n</xbel>\n";
-const REMOTE: [&str; 11] =
-    ["nfs", "nfs4", "cifs", "smb3", "smbfs", "9p", "afs", "ceph", "davfs", "glusterfs", "autofs"];
+
+/// Of a drive.
+fn kind(mount: &Mount) -> Kind {
+    if mount.remote { Kind::Network } else { Kind::Drive }
+}
 
 pub struct Xdg {
     pub home: PathBuf,
@@ -42,7 +42,7 @@ impl Xdg {
             config: dirs::config_dir().unwrap_or_else(|| home.join(".config")),
             data: dirs::data_dir().unwrap_or_else(|| home.join(".local/share")),
             home,
-            mounts: MOUNTS.into(),
+            mounts: crate::mounts::TABLE.into(),
             kde: desktop.split(':').any(|d| d.eq_ignore_ascii_case("KDE")),
         }
     }
@@ -84,15 +84,14 @@ impl Xdg {
             if kinds.contains_key(pin.path.as_path()) || !mounts.may_exist(&pin.path) {
                 continue;
             }
-            let kind = mounts.drive(&pin.path).map_or(Kind::Folder, Mount::kind);
+            let kind = mounts.drive(&pin.path).map_or(Kind::Folder, kind);
             let place = Place::new(&pin.path, pin.name.as_deref(), kind, Group::Favorites);
             places.extend(place.map(|p| Place { pinned: true, ..p }));
         }
         let root = Path::new("/");
         places.extend(Place::new(root, Some("File System"), Kind::Computer, Group::Locations));
         let drives = mounts.drives.iter();
-        places
-            .extend(drives.filter_map(|m| Place::new(&m.point, None, m.kind(), Group::Locations)));
+        places.extend(drives.filter_map(|m| Place::new(&m.point, None, kind(m), Group::Locations)));
         places
     }
 
@@ -350,110 +349,12 @@ fn file_path(uri: &str) -> Option<PathBuf> {
     path.starts_with('/').then(|| Path::new(path.as_ref()).components().collect())
 }
 
-// ─── Drives ─────────────────────────────────────────────────────────────────
-
-struct Mount {
-    point: PathBuf,
-    /// Whether it is on a server, or may be.
-    remote: bool,
-}
-
-impl Mount {
-    fn kind(&self) -> Kind {
-        if self.remote { Kind::Network } else { Kind::Drive }
-    }
-}
-
-#[derive(Default)]
-struct Mounts {
-    all: Vec<Mount>,
-    drives: Vec<Mount>,
-}
-
-impl Mounts {
-    fn parse(table: &str) -> Self {
-        let mut all: Vec<Mount> = Vec::new();
-        let mut drives = Vec::new();
-        for line in table.lines() {
-            // See proc_pid_mountinfo(5).
-            let Some((left, right)) = line.split_once(" - ") else { continue };
-            let (Some(point), Some(kind)) = (left.split(' ').nth(4), right.split(' ').next())
-            else {
-                continue;
-            };
-            let point = PathBuf::from(unescape(point));
-            let remote = REMOTE.contains(&kind) || kind.starts_with("fuse.");
-            let in_place = DRIVES.iter().any(|d| point.starts_with(d) && point != Path::new(d));
-            let is_drive = in_place
-                || (remote
-                    && kind != "autofs"
-                    && !["/proc", "/sys", "/dev", "/run", "/tmp"]
-                        .iter()
-                        .any(|d| point.starts_with(d)));
-            // What is mounted on use is mounted on top of a placeholder.
-            let remote = remote || all.iter().any(|m| m.point == point && m.remote);
-            if is_drive {
-                drives.retain(|m: &Mount| m.point != point);
-                drives.push(Mount { point: point.clone(), remote });
-            }
-            all.push(Mount { point, remote });
-        }
-        drives.sort_by_cached_key(|m| m.point.to_string_lossy().to_lowercase());
-        Self { all, drives }
-    }
-
-    fn drive(&self, path: &Path) -> Option<&Mount> {
-        self.drives.iter().find(|m| m.point == path)
-    }
-
-    /// Whether looking at a path can take long or have side effects.
-    fn is_remote(&self, path: &Path) -> bool {
-        let under = self.all.iter().filter(|m| path.starts_with(&m.point));
-        // Of several mounted in one place, the last one counts.
-        under.max_by_key(|m| m.point.components().count()).is_some_and(|m| m.remote)
-    }
-
-    /// Whether there is a folder, if that can be told without touching any
-    /// remote file system.
-    fn may_exist(&self, path: &Path) -> bool {
-        if self.is_remote(path) {
-            return true;
-        }
-        let mut so_far = PathBuf::new();
-        for part in path.components() {
-            so_far.push(part);
-            if part == Component::RootDir {
-                continue;
-            }
-            match fs::symlink_metadata(&so_far) {
-                // It could lead anywhere.
-                Ok(meta) if meta.is_symlink() => return true,
-                Ok(meta) if meta.is_dir() => {}
-                _ => return false,
-            }
-        }
-        true
-    }
-}
-
-/// Undo the octal escapes of spaces and the like.
-fn unescape(text: &str) -> String {
-    let mut out = Vec::new();
-    let mut rest = text.as_bytes();
-    while let Some((&byte, after)) = rest.split_first() {
-        let code = (byte == b'\\').then(|| after.get(..3)).flatten();
-        let code = code.and_then(|c| u8::from_str_radix(std::str::from_utf8(c).ok()?, 8).ok());
-        out.push(code.unwrap_or(byte));
-        rest = if code.is_some() { &after[3..] } else { after };
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
 
     use super::*;
+    use crate::mounts::tests::MOUNTS;
 
     const GTK: &str = "file:///home/me/Downloads\nsftp://server/ A server\n\
                        file:///home/me/Some%20Work Work\nfile:///run/media/me/Far/Away";
@@ -475,16 +376,6 @@ mod tests {
  </bookmark>
 </xbel>
 "#;
-    const MOUNTS: &str = "\
-1 0 0:1 / / rw - btrfs /dev/sda rw
-2 1 0:2 / /proc rw - proc proc rw
-3 1 0:3 / /run/media/me/Far rw shared:1 - autofs systemd-1 rw
-4 3 0:4 / /run/media/me/Far rw - cifs //server/far rw
-5 1 0:5 / /run/media/me/USB\\040Stick rw - vfat /dev/sdb1 rw
-6 1 0:6 / /run/user/1000/gvfs rw - fuse.gvfsd-fuse gvfsd rw
-7 1 0:7 / /home/me/cloud rw - fuse.rclone cloud: rw
-";
-
     fn names(pins: &Pins, text: &str) -> Vec<String> {
         let name = |p: Pin| p.path.file_name().unwrap().to_str().unwrap().to_owned();
         pins.parse(text).unwrap().into_iter().map(name).collect()
@@ -521,23 +412,6 @@ mod tests {
         }
         let broken = Pins { file: PathBuf::new(), xml: true };
         assert_eq!(broken.add("<xbel>", home), None);
-    }
-
-    #[test]
-    fn drives_are_told_from_other_mounts() {
-        let mounts = Mounts::parse(MOUNTS);
-        let drives: Vec<_> =
-            mounts.drives.iter().map(|m| (m.point.to_str().unwrap(), m.remote)).collect();
-        assert_eq!(
-            drives,
-            [
-                ("/home/me/cloud", true),
-                ("/run/media/me/Far", true),
-                ("/run/media/me/USB Stick", false)
-            ]
-        );
-        assert!(mounts.may_exist(Path::new("/run/media/me/Far/anything")), "must not be tried");
-        assert!(!mounts.may_exist(Path::new("/run/media/me/USB Stick/anything")));
     }
 
     #[test]

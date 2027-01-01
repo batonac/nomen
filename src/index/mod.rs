@@ -15,6 +15,7 @@ use tokio::task::{JoinSet, spawn_blocking};
 use crate::db::{Db, split_path};
 use crate::metadata::Metadata;
 use crate::model::{FileEntry, FileKind};
+use crate::mounts::Mounts;
 
 /// Files extracted and committed together.
 const BATCH: usize = 24;
@@ -25,8 +26,37 @@ const WORKERS: usize = 4;
 /// gives other tags than before.
 const READER: &str = "r6";
 
+/// Instead of a signature, for a drive that is not looked at.
+pub const FAR: &str = "far";
+
 /// Describe one file. `None` if it is gone, or its name is not valid Unicode.
 pub fn stat(path: &Path) -> Option<FileEntry> {
+    let mounts = Mounts::load();
+    let is_link = !mounts.is_remote_drive(path) && fs::read_link(path).is_ok();
+    describe(path, is_link, &mounts)
+}
+
+/// Whether looking at a file would also have a drive mounted, or have to wait for
+/// one.
+pub fn is_far(path: &Path) -> bool {
+    let mounts = Mounts::load();
+    let is_link = !mounts.is_remote_drive(path) && fs::read_link(path).is_ok();
+    mounts.is_far_folder(path, is_link).is_some()
+}
+
+fn describe(path: &Path, is_link: bool, mounts: &Mounts) -> Option<FileEntry> {
+    if let Some(is_folder) = mounts.is_far_folder(path, is_link) {
+        let (parent, filename) = split_path(path.to_str()?);
+        return Some(FileEntry {
+            path: path.to_str()?.to_owned(),
+            parent: parent.to_owned(),
+            filename: filename.to_owned(),
+            kind: FileKind::classify(path, is_folder),
+            size_bytes: None,
+            mtime: 0,
+            signature: FAR.to_owned(),
+        });
+    }
     let text = path.to_str()?;
     let meta = fs::metadata(path).or_else(|_| fs::symlink_metadata(path)).ok()?;
     let (parent, filename) = split_path(text);
@@ -93,11 +123,17 @@ fn file_number(meta: &fs::Metadata) -> u64 {
 
 /// The visible files directly in `folder`.
 pub fn scan(folder: &Path) -> io::Result<Vec<FileEntry>> {
+    scan_with(folder, &Mounts::load())
+}
+
+fn scan_with(folder: &Path, mounts: &Mounts) -> io::Result<Vec<FileEntry>> {
     let mut files = Vec::new();
     for entry in fs::read_dir(folder)? {
         let Ok(entry) = entry else { continue };
         if !entry.file_name().as_encoded_bytes().starts_with(b".") {
-            files.extend(stat(&entry.path()));
+            // That comes with the list, without looking at the file itself.
+            let is_link = entry.file_type().is_ok_and(|t| t.is_symlink());
+            files.extend(describe(&entry.path(), is_link, mounts));
         }
     }
     Ok(files)
@@ -158,6 +194,9 @@ pub async fn extract_and_store(
         files
             .into_iter()
             .map(|file| {
+                if file.signature == FAR {
+                    return (file, Vec::new());
+                }
                 // One malformed file must not cost the rest of the batch.
                 let tags = catch_unwind(AssertUnwindSafe(|| metadata.read(Path::new(&file.path))));
                 (file, tags.unwrap_or_default())
@@ -170,4 +209,25 @@ pub async fn extract_and_store(
     };
     db.store_if(&read, unchanged).await?;
     Ok(read.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drives_far_away_are_listed_without_a_look() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        for name in ["Far", "near"] {
+            fs::create_dir(root.join(name)).unwrap();
+        }
+        let table = format!("2 1 0:2 / {}/Far rw - autofs systemd-1 rw\n", root.display());
+        let mut files = scan_with(&root, &Mounts::parse(&table)).unwrap();
+        files.sort_by(|a, b| a.filename.cmp(&b.filename));
+        let found: Vec<_> =
+            files.iter().map(|f| (f.filename.as_str(), f.kind, f.signature == FAR)).collect();
+        let folder = FileKind::Folder;
+        assert_eq!(found, [("Far", folder, true), ("near", folder, false)]);
+    }
 }

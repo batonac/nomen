@@ -162,7 +162,7 @@ impl Controller {
             about.extend(size);
             about.extend(tag("Duration").map(str::to_owned));
             let mut summary = about.join(" · ");
-            if let Some(row) = row {
+            if let Some(row) = row.filter(|r| r.mtime != 0) {
                 summary += &format!("\nModified {}", format_time(row.mtime));
             }
             info.set_summary(summary.into());
