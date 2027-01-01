@@ -10,9 +10,11 @@
 
 pub mod db;
 pub mod engine;
+pub mod fields;
 pub mod fileops;
 pub mod index;
 pub mod metadata;
 pub mod model;
 pub mod presets;
+pub mod preview;
 pub mod ui;

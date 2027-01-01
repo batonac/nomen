@@ -47,7 +47,8 @@ pub fn stat(path: &Path) -> Option<FileEntry> {
     })
 }
 
-/// The visible files directly in `folder`.
+/// The visible files directly in `folder`. Sidecars belong to the file they
+/// describe and only show up if that is missing.
 pub fn scan(folder: &Path) -> io::Result<Vec<FileEntry>> {
     let mut files = Vec::new();
     for entry in fs::read_dir(folder)? {
@@ -56,6 +57,8 @@ pub fn scan(folder: &Path) -> io::Result<Vec<FileEntry>> {
             files.extend(stat(&entry.path()));
         }
     }
+    let paths: HashSet<String> = files.iter().map(|f: &FileEntry| f.path.clone()).collect();
+    files.retain(|f| f.path.strip_suffix(".xmp").is_none_or(|of| !paths.contains(of)));
     Ok(files)
 }
 
@@ -103,6 +106,8 @@ pub async fn index_folder(
 }
 
 /// Read and record the metadata of `files`, returning how many there were.
+/// Those that change meanwhile are left out: what was read is out of date, and
+/// whoever changed them, or else the folder's watcher, has them read again.
 pub async fn extract_and_store(
     db: Db,
     metadata: Arc<Metadata>,
@@ -119,6 +124,9 @@ pub async fn extract_and_store(
             .collect::<Vec<_>>()
     })
     .await?;
-    db.store(&read).await?;
+    let unchanged = |file: &FileEntry| {
+        stat(Path::new(&file.path)).is_some_and(|now| now.signature == file.signature)
+    };
+    db.store_if(&read, unchanged).await?;
     Ok(read.len())
 }

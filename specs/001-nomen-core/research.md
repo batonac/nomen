@@ -154,3 +154,11 @@ A Rust port of ExifTool with the same tag names, which also writes. It removes t
 | Folder picker | `rfd` |
 | Opening files | `open` |
 | Local time | `jiff` |
+
+* * *
+
+## R12 — Previews and thumbnails
+
+**Decision**: `image` for pictures, `resvg` (already part of Slint) for SVG, `hayro` for the first page of PDFs, and exiftool-rs for covers and the previews in camera raw files. Thumbnails go into the cache of the freedesktop thumbnail specification.
+
+**Rationale**: All of them are Rust, in keeping with constitution II. The shared cache avoids making thumbnails twice, and supplies those of videos that a desktop's own thumbnailer has made; decoding video in-process would need FFmpeg. The cache needs `png` for the text chunks that say which version of a file a thumbnail shows, and `md-5` for its file names.

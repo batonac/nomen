@@ -164,6 +164,35 @@ Modern hardware, modern embedded databases, and modern metadata tooling make thi
 
 ---
 
+### US-10 — Everyday Views
+
+**As** anyone managing files,
+**I want** the views I know from other file managers
+**so that** I need no second one for ordinary work.
+
+**Acceptance Criteria**:
+
+- Icons with thumbnails, a list whose folders expand in place, columns, a gallery, and the spreadsheet, on Ctrl+1 to Ctrl+5
+- The selection and the folder stay when the view changes; the view, icon size and sidebar are remembered
+- Space shows a large preview of the current file
+
+---
+
+### US-11 — Metadata Sidebar
+
+**As** anyone who describes files,
+**I want** to edit the metadata of what is selected next to its preview
+**so that** no dialog or mode gets in the way.
+
+**Acceptance Criteria**:
+
+- Every field can be typed into at once; Enter, Tab or a click elsewhere saves, Esc reverts
+- What was typed is only ever written to the files it was typed for
+- Several selected files are edited together and undone together; differing values are shown as such and are not overwritten unless something is entered
+- Every kind of file can be described, with a sidecar where the format has no room
+
+---
+
 ## Non-Functional Requirements
 
 ### Performance
@@ -195,7 +224,6 @@ Modern hardware, modern embedded databases, and modern metadata tooling make thi
 - Cloud sync or multi-device index sharing
 - AI-powered auto-tagging
 - Vector similarity search ("find similar files")
-- Preview pane
 - Plugin/extension system
 - Network/remote filesystem (SMB, SFTP, S3)
 - Windows support (deferred to v1.1)

@@ -1,0 +1,109 @@
+// What the different views of a folder have in common.
+import { Theme } from "theme.slint";
+
+export enum ViewMode { icons, list, columns, gallery, spreadsheet }
+
+export struct RowData {
+    name: string,
+    kind: string,
+    // One per entry of `Grid.columns`.
+    cells: [string],
+    selected: bool,
+    // A picture of the contents, if there is one and the view wants it.
+    thumbnail: image,
+    // How many folders down from the open one.
+    depth: int,
+    expandable: bool,
+    expanded: bool,
+}
+
+export global Icons {
+    pure public function for-kind(kind: string) -> image {
+        kind == "folder" ? @image-url("icons/folder.svg")
+            : kind == "image" ? @image-url("icons/image.svg")
+            : kind == "audio" ? @image-url("icons/audio.svg")
+            : kind == "video" ? @image-url("icons/video.svg")
+            : kind == "document" ? @image-url("icons/document.svg")
+            : @image-url("icons/other.svg")
+    }
+    pure public function color-for(kind: string) -> color {
+        kind == "folder" ? Theme.accent : Theme.muted
+    }
+}
+
+export component CellText inherits Text {
+    color: Theme.text;
+    font-size: Theme.font-size;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+// Replaces a name or cell while it is being edited.
+export component Editor inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    // Number of bytes to select at first, or -1 for everything.
+    in property <int> select: -1;
+    callback commit(rows: int, columns: int);
+    callback cancel();
+
+    background: Theme.background;
+    border-width: 1px;
+    border-color: Theme.accent;
+    clip: true;
+
+    input := TextInput {
+        x: 7px;
+        width: parent.width - 14px;
+        height: parent.height;
+        vertical-alignment: center;
+        color: Theme.text;
+        font-size: Theme.font-size;
+        accessible-role: text-input;
+        accessible-label: "Edit value";
+        init => {
+            self.focus();
+            if root.select < 0 {
+                self.select-all();
+            } else {
+                self.set-selection-offsets(0, root.select);
+            }
+        }
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.cancel();
+                return accept;
+            }
+            if event.text == Key.Backtab {
+                root.commit(0, -1);
+                return accept;
+            }
+            if event.text == Key.Tab {
+                root.commit(0, 1);
+                return accept;
+            }
+            reject
+        }
+        accepted => { root.commit(1, 0); }
+    }
+}
+
+// A picture of a file if there is one, and otherwise an icon.
+export component Picture inherits Rectangle {
+    in property <image> picture;
+    in property <string> kind;
+    // Of the icon, as a share of the available space.
+    in property <float> icon-scale: 0.7;
+
+    if root.picture.width > 0: Image {
+        width: 100%;
+        height: 100%;
+        source: root.picture;
+        image-fit: contain;
+    }
+    if root.picture.width <= 0: Image {
+        width: min(parent.width, parent.height) * root.icon-scale;
+        height: self.width;
+        source: Icons.for-kind(root.kind);
+        colorize: Icons.color-for(root.kind);
+    }
+}

@@ -1,0 +1,490 @@
+// The views without a header: icons, columns and gallery.
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { CellText, Editor, Icons, Picture, RowData } from "files.slint";
+
+export struct PaneRow {
+    name: string,
+    kind: string,
+    path: string,
+}
+
+// A folder next to the open one in the column view.
+export struct PaneData {
+    path: string,
+    rows: [PaneRow],
+    // The row that leads to the open folder, or -1.
+    current: int,
+}
+
+// What is in a file, large enough to look at.
+export component Preview inherits Rectangle {
+    in property <image> picture;
+    in property <string> text;
+    in property <string> kind;
+    clip: true;
+
+    if root.text == "": Picture {
+        width: 100%;
+        height: 100%;
+        picture: root.picture;
+        kind: root.kind;
+        icon-scale: 0.4;
+    }
+    if root.text != "": Rectangle {
+        background: Theme.background;
+        border-width: 1px;
+        border-color: Theme.border;
+        border-radius: 4px;
+        ScrollView {
+            content-width: self.visible-width;
+            content-height: text.preferred-height + 16px;
+            text := Text {
+                x: 8px;
+                y: 8px;
+                width: parent.width - 16px;
+                text: root.text;
+                color: Theme.text;
+                font-size: Theme.small-font-size;
+                font-family: "monospace";
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+// Ctrl and Shift clicks, right clicks and double clicks on a file.
+component FileTouch inherits TouchArea {
+    callback pressed-with(toggle: bool, extend: bool, secondary: bool);
+    pointer-event(event) => {
+        if event.kind == PointerEventKind.down {
+            root.pressed-with(event.modifiers.control || event.modifiers.meta,
+                event.modifiers.shift,
+                event.button == PointerEventButton.right);
+        }
+    }
+}
+
+component Tile inherits Rectangle {
+    in property <RowData> file;
+    in property <length> icon-size;
+    in property <bool> current;
+    in property <bool> editing;
+    in-out property <string> edit-text;
+    in property <int> edit-select;
+    callback pressed(toggle: bool, extend: bool, secondary: bool);
+    callback activated <=> touch.double-clicked;
+    callback commit(rows: int, columns: int);
+    callback cancel();
+
+    accessible-role: list-item;
+    accessible-label: root.file.name;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.file.selected;
+
+    Rectangle {
+        x: 3px;
+        y: 3px;
+        width: parent.width - 6px;
+        height: parent.height - 6px;
+        border-radius: 6px;
+        border-width: root.current ? 1px : 0px;
+        border-color: Theme.accent.with-alpha(0.6);
+        background: root.file.selected ? Theme.selection
+            : touch.has-hover ? Theme.hover : transparent;
+    }
+    Picture {
+        x: (parent.width - self.width) / 2;
+        y: 8px;
+        width: root.icon-size;
+        height: root.icon-size;
+        picture: root.file.thumbnail;
+        kind: root.file.kind;
+    }
+    Text {
+        x: 8px;
+        y: root.icon-size + 12px;
+        width: parent.width - 16px;
+        height: 34px;
+        text: root.file.name;
+        color: Theme.text;
+        font-size: Theme.small-font-size;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+        overflow: elide;
+    }
+    touch := FileTouch {
+        pressed-with(toggle, extend, secondary) => { root.pressed(toggle, extend, secondary); }
+    }
+    if root.editing: Editor {
+        x: 4px;
+        y: root.icon-size + 10px;
+        width: parent.width - 8px;
+        height: 28px;
+        text <=> root.edit-text;
+        select: root.edit-select;
+        commit(rows, columns) => { root.commit(rows, columns); }
+        cancel => { root.cancel(); }
+    }
+}
+
+export component IconView inherits Rectangle {
+    in property <[RowData]> rows;
+    in property <length> icon-size;
+    in property <int> current-row;
+    in property <bool> editing;
+    in-out property <string> edit-text;
+    in property <int> edit-select;
+    out property <int> per-line: max(1, floor((root.width - 14px) / (root.icon-size + 36px)));
+    out property <int> rows-per-page:
+        max(1, floor(list.visible-height / root.line-height)) * root.per-line;
+    callback pressed(row: int, column: int, toggle: bool, extend: bool, secondary: bool);
+    callback activated(row: int, column: int);
+    callback commit(rows: int, columns: int);
+    callback cancel();
+    callback deselect();
+
+    private property <length> line-height: root.icon-size + 52px;
+    private property <length> tile-width: (root.width - 14px) / root.per-line;
+
+    public function reveal-current() {
+        if root.current-row >= 0 {
+            list.ensure-row-visible(floor(root.current-row / root.per-line), ScrollBehavior.instant);
+        }
+    }
+    public function scroll-to-top() { list.content-y = 0; }
+
+    TouchArea { clicked => { root.deselect(); } }
+    list := ListView {
+        for line in ceil(root.rows.length / root.per-line): Rectangle {
+            height: root.line-height;
+            TouchArea { clicked => { root.deselect(); } }
+            for c in min(root.per-line, root.rows.length - line * root.per-line): Tile {
+                private property <int> index: line * root.per-line + c;
+                x: c * root.tile-width;
+                width: root.tile-width;
+                height: root.line-height;
+                file: root.rows[self.index];
+                icon-size: root.icon-size;
+                current: self.index == root.current-row;
+                editing: self.current && root.editing;
+                edit-text <=> root.edit-text;
+                edit-select: root.edit-select;
+                pressed(toggle, extend, secondary) => {
+                    root.pressed(self.index, 1, toggle, extend, secondary);
+                }
+                activated => { root.activated(self.index, 0); }
+                commit(rows, columns) => { root.commit(rows, columns); }
+                cancel => { root.cancel(); }
+            }
+        }
+    }
+}
+
+component PaneItem inherits Rectangle {
+    in property <string> name;
+    in property <string> kind;
+    in property <bool> selected;
+    // Selected in a pane that isn't the active one.
+    in property <bool> faded;
+    callback pressed(toggle: bool, extend: bool, secondary: bool);
+    callback activated <=> touch.double-clicked;
+
+    height: 26px;
+    accessible-role: list-item;
+    accessible-label: root.name;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.selected;
+    Rectangle {
+        x: 4px;
+        width: parent.width - 8px;
+        border-radius: 4px;
+        background: root.selected ? (root.faded ? Theme.border : Theme.selection)
+            : touch.has-hover ? Theme.hover : transparent;
+    }
+    Image {
+        x: 12px;
+        width: 16px;
+        height: 16px;
+        source: Icons.for-kind(root.kind);
+        colorize: Icons.color-for(root.kind);
+    }
+    CellText {
+        x: 36px;
+        width: parent.width - 60px;
+        height: parent.height;
+        text: root.name;
+    }
+    if root.kind == "folder": Image {
+        x: parent.width - 22px;
+        width: 12px;
+        height: 12px;
+        source: @image-url("icons/chevron-right.svg");
+        colorize: Theme.muted;
+    }
+    touch := FileTouch {
+        pressed-with(toggle, extend, secondary) => { root.pressed(toggle, extend, secondary); }
+    }
+}
+
+component SidePane inherits Rectangle {
+    in property <PaneData> pane;
+    callback chosen(path: string, secondary: bool);
+
+    private property <int> current: root.pane.current;
+    function reveal() {
+        if root.current >= 0 {
+            list.ensure-row-visible(root.current, ScrollBehavior.instant);
+        }
+    }
+    init => { root.reveal(); }
+    changed current => { root.reveal(); }
+
+    list := ListView {
+        for row[i] in root.pane.rows: PaneItem {
+            name: row.name;
+            kind: row.kind;
+            selected: i == root.pane.current;
+            faded: true;
+            pressed(toggle, extend, secondary) => { root.chosen(row.path, secondary); }
+        }
+    }
+    Rectangle {
+        x: parent.width - 1px;
+        width: 1px;
+        background: Theme.border;
+    }
+}
+
+export component ColumnView inherits Rectangle {
+    in property <[RowData]> rows;
+    // The folders above the open one.
+    in property <[PaneData]> ancestors;
+    // The contents of the selected folder: one pane or none.
+    in property <[PaneData]> peek;
+    in property <int> current-row;
+    in property <bool> editing;
+    in-out property <string> edit-text;
+    in property <int> edit-select;
+    out property <int> rows-per-page: max(1, floor(list.visible-height / 26px) - 1);
+    callback pressed(row: int, column: int, toggle: bool, extend: bool, secondary: bool);
+    callback activated(row: int, column: int);
+    callback commit(rows: int, columns: int);
+    callback cancel();
+    callback deselect();
+    callback chosen(path: string);
+
+    private property <length> pane-width: 240px;
+    private property <length> total-width:
+        (root.ancestors.length + 1 + root.peek.length) * root.pane-width;
+
+    public function reveal-current() {
+        if root.current-row >= 0 {
+            list.ensure-row-visible(root.current-row, ScrollBehavior.instant);
+        }
+        root.scroll-to-end();
+    }
+    public function scroll-to-top() {
+        list.content-y = 0;
+        root.scroll-to-end();
+    }
+    function scroll-to-end() {
+        panes.content-x = min(0px, panes.visible-width - root.total-width);
+    }
+    changed total-width => { root.scroll-to-end(); }
+
+    panes := ScrollView {
+        content-width: max(self.visible-width, root.total-width);
+        content-height: self.visible-height;
+        for pane[i] in root.ancestors: SidePane {
+            x: i * root.pane-width;
+            width: root.pane-width;
+            height: panes.visible-height;
+            pane: pane;
+            chosen(path, secondary) => { root.chosen(path); }
+        }
+        Rectangle {
+            x: root.ancestors.length * root.pane-width;
+            width: root.pane-width;
+            height: panes.visible-height;
+            TouchArea { clicked => { root.deselect(); } }
+            list := ListView {
+                for row[r] in root.rows: item := PaneItem {
+                    name: row.name;
+                    kind: row.kind;
+                    selected: row.selected;
+                    pressed(toggle, extend, secondary) => {
+                        root.pressed(r, 1, toggle, extend, secondary);
+                    }
+                    activated => { root.activated(r, 0); }
+                    if r == root.current-row && root.editing: Editor {
+                        x: 30px;
+                        width: parent.width - 34px;
+                        height: parent.height;
+                        text <=> root.edit-text;
+                        select: root.edit-select;
+                        commit(rows, columns) => { root.commit(rows, columns); }
+                        cancel => { root.cancel(); }
+                    }
+                }
+            }
+            Rectangle {
+                x: parent.width - 1px;
+                width: 1px;
+                background: Theme.border;
+            }
+        }
+        for pane in root.peek: SidePane {
+            x: (root.ancestors.length + 1) * root.pane-width;
+            width: root.pane-width;
+            height: panes.visible-height;
+            pane: pane;
+            chosen(path, secondary) => { root.chosen(path); }
+        }
+    }
+}
+
+export component GalleryView inherits Rectangle {
+    in property <[RowData]> rows;
+    in property <int> current-row;
+    in property <image> picture;
+    in property <string> text;
+    in property <string> kind;
+    in property <bool> editing;
+    in-out property <string> edit-text;
+    in property <int> edit-select;
+    out property <int> rows-per-page: max(1, floor(strip.width / root.tile));
+    callback pressed(row: int, column: int, toggle: bool, extend: bool, secondary: bool);
+    callback activated(row: int, column: int);
+    callback commit(rows: int, columns: int);
+    callback cancel();
+
+    private property <length> tile: 84px;
+    // How far the strip is scrolled.
+    private property <length> offset;
+    private property <length> max-offset: max(0px, root.rows.length * root.tile - strip.width);
+
+    public function reveal-current() {
+        if root.current-row >= 0 {
+            // In the middle, so that what comes next can be seen.
+            root.offset = clamp(root.current-row * root.tile + root.tile / 2 - strip.width / 2,
+                0px, root.max-offset);
+        }
+    }
+    public function scroll-to-top() { root.offset = 0; }
+    changed max-offset => { root.offset = min(root.offset, root.max-offset); }
+
+    VerticalLayout {
+        padding-top: 12px;
+        spacing: 8px;
+        HorizontalLayout {
+            vertical-stretch: 1;
+            padding-left: 12px;
+            padding-right: 12px;
+            if root.current-row >= 0: Preview {
+                picture: root.picture;
+                text: root.text;
+                kind: root.kind;
+                TouchArea { double-clicked => { root.activated(root.current-row, 0); } }
+            }
+            if root.current-row < 0: Text {
+                text: root.rows.length == 0 ? "This folder is empty" : "Choose a file below";
+                color: Theme.muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        Rectangle {
+            height: 28px;
+            if root.current-row >= 0 && root.current-row < root.rows.length: CellText {
+                width: parent.width - 24px;
+                text: root.rows[root.current-row].name;
+                horizontal-alignment: center;
+            }
+            if root.editing: Editor {
+                width: min(480px, parent.width - 24px);
+                text <=> root.edit-text;
+                select: root.edit-select;
+                commit(rows, columns) => { root.commit(rows, columns); }
+                cancel => { root.cancel(); }
+            }
+        }
+        strip := Rectangle {
+            height: 92px;
+            background: Theme.surface;
+            clip: true;
+            private property <int> first: floor(root.offset / root.tile);
+            TouchArea {
+                scroll-event(event) => {
+                    root.offset = clamp(root.offset - event.delta-x - event.delta-y, 0px, root.max-offset);
+                    accept
+                }
+                // Only those in view exist, however many files there are.
+                for i in clamp(root.rows.length - strip.first, 0, ceil(strip.width / root.tile) + 1): Rectangle {
+                    private property <int> index: strip.first + i;
+                    private property <RowData> file: root.rows[self.index];
+                    x: self.index * root.tile - root.offset;
+                    width: root.tile;
+                    accessible-role: list-item;
+                    accessible-label: self.file.name;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: self.file.selected;
+                    Rectangle {
+                        x: 2px;
+                        y: 4px;
+                        width: parent.width - 4px;
+                        height: parent.height - 8px;
+                        border-radius: 5px;
+                        border-width: parent.index == root.current-row ? 2px : 0px;
+                        border-color: Theme.accent;
+                        background: parent.file.selected ? Theme.selection
+                            : touch.has-hover ? Theme.hover : transparent;
+                    }
+                    Picture {
+                        width: parent.width - 16px;
+                        height: parent.height - 20px;
+                        picture: parent.file.thumbnail;
+                        kind: parent.file.kind;
+                        icon-scale: 0.6;
+                    }
+                    touch := FileTouch {
+                        pressed-with(toggle, extend, secondary) => {
+                            root.pressed(parent.index, 1, toggle, extend, secondary);
+                        }
+                        double-clicked => { root.activated(parent.index, 0); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The current file as large as the window allows.
+export component QuickLook inherits Rectangle {
+    in property <string> name;
+    in property <image> picture;
+    in property <string> text;
+    in property <string> kind;
+    callback close();
+
+    background: Theme.background;
+    TouchArea { clicked => { root.close(); } }
+    VerticalLayout {
+        padding: 20px;
+        spacing: 10px;
+        Preview {
+            vertical-stretch: 1;
+            picture: root.picture;
+            text: root.text;
+            kind: root.kind;
+        }
+        Text {
+            text: root.name;
+            color: Theme.text;
+            horizontal-alignment: center;
+            overflow: elide;
+            accessible-role: AccessibleRole.text;
+            accessible-label: "Quick Look: \{root.name}";
+        }
+    }
+}

@@ -1,13 +1,6 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-
-export struct RowData {
-    name: string,
-    kind: string,
-    // One per entry of `Grid.columns`.
-    cells: [string],
-    selected: bool,
-}
+import { CellText, Editor, Icons, RowData } from "files.slint";
 
 // A column to the right of the frozen icon and name columns.
 export struct ColumnData {
@@ -19,17 +12,6 @@ export struct ColumnData {
     sort: int,
     // A metadata column, which can be edited, moved and removed.
     custom: bool,
-}
-
-global Icons {
-    pure public function for-kind(kind: string) -> image {
-        kind == "folder" ? @image-url("icons/folder.svg")
-            : kind == "image" ? @image-url("icons/image.svg")
-            : kind == "audio" ? @image-url("icons/audio.svg")
-            : kind == "video" ? @image-url("icons/video.svg")
-            : kind == "document" ? @image-url("icons/document.svg")
-            : @image-url("icons/other.svg")
-    }
 }
 
 component HeaderCell inherits Rectangle {
@@ -83,67 +65,21 @@ component HeaderCell inherits Rectangle {
     }
 }
 
-component CellText inherits Text {
-    color: Theme.text;
-    font-size: Theme.font-size;
-    vertical-alignment: center;
-    overflow: elide;
-}
-
-component Editor inherits Rectangle {
-    in-out property <string> text <=> input.text;
-    callback commit(rows: int, columns: int);
-    callback cancel();
-
-    background: Theme.background;
-    border-width: 1px;
-    border-color: Theme.accent;
-    clip: true;
-
-    input := TextInput {
-        x: 7px;
-        width: parent.width - 14px;
-        height: parent.height;
-        vertical-alignment: center;
-        color: Theme.text;
-        font-size: Theme.font-size;
-        accessible-role: text-input;
-        accessible-label: "Edit value";
-        init => {
-            self.focus();
-            self.select-all();
-        }
-        key-pressed(event) => {
-            if event.text == Key.Escape {
-                root.cancel();
-                return accept;
-            }
-            if event.text == Key.Backtab {
-                root.commit(0, -1);
-                return accept;
-            }
-            if event.text == Key.Tab {
-                root.commit(0, 1);
-                return accept;
-            }
-            reject
-        }
-        accepted => { root.commit(1, 0); }
-    }
-}
-
 export component Grid inherits Rectangle {
     in property <[RowData]> rows;
     in property <[ColumnData]> columns;
     in property <length> columns-width;
     in property <length> name-width;
     in property <int> name-sort;
+    // Whether single cells can be chosen and edited, or only whole files.
+    in property <bool> spreadsheet;
 
     // Column 0 is the icon, 1 the name, and the others follow.
     in-out property <int> current-row: -1;
     in-out property <int> current-column: 1;
     in-out property <bool> editing;
     in-out property <string> edit-text;
+    in property <int> edit-select;
     out property <int> rows-per-page: max(1, floor(list.visible-height / root.row-height) - 1);
 
     callback pressed(row: int, column: int, toggle: bool, extend: bool, secondary: bool);
@@ -155,18 +91,11 @@ export component Grid inherits Rectangle {
     callback resize(column: int, width: length);
     callback move-column(column: int, by: int);
     callback remove-column(column: int);
-    callback menu-open();
-    callback menu-edit();
-    callback menu-rename();
-    callback menu-fill();
-    callback menu-copy();
-    callback menu-move();
-    callback menu-reveal();
-    callback menu-trash();
+    callback toggle-expanded(row: int);
     pure callback column-at(x: length) -> int;
 
     private property <length> row-height: 28px;
-    private property <length> icon-width: 36px;
+    private property <length> icon-width: 44px;
     private property <length> frozen-width: root.icon-width + root.name-width;
     private property <int> fill-to: -1;
 
@@ -175,7 +104,7 @@ export component Grid inherits Rectangle {
             return;
         }
         list.ensure-row-visible(root.current-row, ScrollBehavior.instant);
-        if root.current-column >= 2 {
+        if root.spreadsheet && root.current-column >= 2 {
             let column = root.columns[root.current-column - 2];
             let room = list.visible-width - root.frozen-width;
             if column.x + list.content-x < 0 {
@@ -246,28 +175,16 @@ export component Grid inherits Rectangle {
         }
     }
 
-    ContextMenuArea {
+    Rectangle {
         y: header.height;
         height: root.height - header.height;
-
-        Menu {
-            MenuItem { title: "Open"; activated => { root.menu-open(); } }
-            MenuItem { title: "Show in File Manager"; activated => { root.menu-reveal(); } }
-            MenuSeparator { }
-            MenuItem { title: "Edit Value"; activated => { root.menu-edit(); } }
-            MenuItem { title: "Apply Value to Selected Files"; activated => { root.menu-fill(); } }
-            MenuSeparator { }
-            MenuItem { title: "Rename"; activated => { root.menu-rename(); } }
-            MenuItem { title: "Copy to…"; activated => { root.menu-copy(); } }
-            MenuItem { title: "Move to…"; activated => { root.menu-move(); } }
-            MenuItem { title: "Move to Trash"; activated => { root.menu-trash(); } }
-        }
 
         list := ListView {
             content-width: max(self.visible-width, root.frozen-width + root.columns-width);
 
             for row[r] in root.rows: row-item := Rectangle {
                 private property <bool> current: r == root.current-row;
+                private property <length> indent: row.depth * 16px;
                 private property <bool> in-fill: root.fill-to >= 0
                     && r >= min(root.current-row, root.fill-to)
                     && r <= max(root.current-row, root.fill-to);
@@ -291,7 +208,7 @@ export component Grid inherits Rectangle {
                     color: column.custom ? Theme.text : Theme.muted;
                 }
 
-                if row-item.current && root.current-column >= 2
+                if root.spreadsheet && row-item.current && root.current-column >= 2
                     && root.current-column - 2 < root.columns.length: Rectangle {
                     private property <ColumnData> column: root.columns[root.current-column - 2];
                     x: root.frozen-width + self.column.x;
@@ -307,19 +224,19 @@ export component Grid inherits Rectangle {
                     background: Theme.background;
                     Rectangle { background: row-item.tint; }
                     Image {
-                        x: 10px;
+                        x: 22px + row-item.indent;
                         width: 16px;
                         height: 16px;
                         source: Icons.for-kind(row.kind);
-                        colorize: row.kind == "folder" ? Theme.accent : Theme.muted;
+                        colorize: Icons.color-for(row.kind);
                     }
                     CellText {
-                        x: root.icon-width + 8px;
-                        width: root.name-width - 16px;
+                        x: root.icon-width + row-item.indent + (root.spreadsheet ? 8px : 2px);
+                        width: max(0px, root.name-width - row-item.indent - 16px);
                         height: parent.height;
                         text: row.name;
                     }
-                    if row-item.current && root.current-column <= 1: Rectangle {
+                    if root.spreadsheet && row-item.current && root.current-column <= 1: Rectangle {
                         x: root.current-column == 0 ? 0px : root.icon-width;
                         width: root.current-column == 0 ? root.icon-width : root.name-width;
                         border-width: 1px;
@@ -340,7 +257,7 @@ export component Grid inherits Rectangle {
                 }
 
                 touch := TouchArea {
-                    private property <int> column: self.mouse-x + list.content-x < root.icon-width
+                    private property <int> column: self.mouse-x + list.content-x < root.icon-width + row-item.indent
                         ? 0
                         : self.mouse-x + list.content-x < root.frozen-width ? 1
                         : root.column-at(self.mouse-x - root.frozen-width);
@@ -355,8 +272,25 @@ export component Grid inherits Rectangle {
                     double-clicked => { root.activated(r, self.column); }
                 }
 
+                if row.expandable: TouchArea {
+                    x: -list.content-x + row-item.indent;
+                    width: 20px;
+                    accessible-role: button;
+                    accessible-label: row.expanded ? "Collapse \{row.name}" : "Expand \{row.name}";
+                    accessible-action-default => { self.clicked(); }
+                    clicked => { root.toggle-expanded(r); }
+                    Image {
+                        x: 5px;
+                        width: 12px;
+                        height: 12px;
+                        source: row.expanded ? @image-url("icons/chevron-down.svg")
+                            : @image-url("icons/chevron-right.svg");
+                        colorize: parent.has-hover ? Theme.text : Theme.muted;
+                    }
+                }
+
                 // Drag down from the corner of a cell to repeat its value.
-                if row-item.current && !root.editing && root.current-column >= 2
+                if root.spreadsheet && row-item.current && !root.editing && root.current-column >= 2
                     && root.current-column - 2 < root.columns.length
                     && root.columns[root.current-column - 2].custom: fill-handle := Rectangle {
                     private property <ColumnData> column: root.columns[root.current-column - 2];
@@ -392,11 +326,12 @@ export component Grid inherits Rectangle {
 
                 if row-item.current && root.editing: Editor {
                     private property <ColumnData> column: root.columns[max(0, root.current-column - 2)];
-                    x: root.current-column == 1 ? root.icon-width - list.content-x
+                    x: root.current-column == 1 ? root.icon-width + row-item.indent - list.content-x
                         : root.frozen-width + self.column.x;
-                    width: root.current-column == 1 ? root.name-width : max(self.column.width, 120px);
+                    width: root.current-column == 1 ? max(120px, root.name-width - row-item.indent) : max(self.column.width, 120px);
                     height: parent.height;
                     text <=> root.edit-text;
+                    select: root.edit-select;
                     commit(rows, columns) => { root.commit(rows, columns); }
                     cancel => { root.cancel(); }
                 }

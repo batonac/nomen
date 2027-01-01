@@ -19,6 +19,16 @@ fn file(path: &str) -> FileEntry {
     }
 }
 
+async fn queue_edit(
+    db: &Db,
+    files: &[FileEntry],
+    column: &ColumnSpec,
+    value: Option<&str>,
+) -> Result<i64> {
+    let edit = |f: &FileEntry| (f.clone(), column.clone(), value.map(str::to_owned));
+    db.queue_edits(&files.iter().map(edit).collect::<Vec<_>>()).await
+}
+
 fn tag(name: &str, value: &str) -> Tag {
     let (namespace, key) = name.split_once(':').unwrap();
     Tag { namespace: namespace.into(), key: key.into(), value: value.into() }
@@ -142,7 +152,7 @@ async fn search_matches_parts_of_names_and_values() {
 async fn search_follows_changes() {
     let (_dir, db) = open().await;
     db.store(&[(file("/d/a.jpg"), vec![tag("XMP:Title", "zebra")])]).await.unwrap();
-    db.queue_edit(&[file("/d/a.jpg")], &title(), Some("giraffe")).await.unwrap();
+    queue_edit(&db, &[file("/d/a.jpg")], &title(), Some("giraffe")).await.unwrap();
     assert!(names(&db, "zebra").await.is_empty());
     assert_eq!(names(&db, "giraffe").await, ["a.jpg"]);
     db.rename("/d/a.jpg", "/d/renamed.jpg").await.unwrap();
@@ -177,7 +187,7 @@ async fn queued_edits_survive_reindexing() {
     let f = file("/d/a.jpg");
     let stored = [(f.clone(), vec![tag("XMP:Title", "old")])];
     db.store(&stored).await.unwrap();
-    db.queue_edit(std::slice::from_ref(&f), &title(), Some("new")).await.unwrap();
+    queue_edit(&db, std::slice::from_ref(&f), &title(), Some("new")).await.unwrap();
     db.store(&stored).await.unwrap();
     assert_eq!(title_of(&db, &f.path).await.as_deref(), Some("new"));
     assert_eq!(db.pending_writes().await.unwrap().len(), 1);
@@ -189,8 +199,8 @@ async fn failed_edits_are_reverted_unless_superseded() {
     let f = [file("/d/a.jpg")];
     db.store(&[(f[0].clone(), vec![tag("XMP:Title", "old")])]).await.unwrap();
 
-    db.queue_edit(&f, &title(), Some("first")).await.unwrap();
-    db.queue_edit(&f, &title(), Some("second")).await.unwrap();
+    queue_edit(&db, &f, &title(), Some("first")).await.unwrap();
+    queue_edit(&db, &f, &title(), Some("second")).await.unwrap();
     let pending = db.pending_writes().await.unwrap();
     db.finish_write(pending[0].id, Some("disk full")).await.unwrap();
     assert_eq!(title_of(&db, "/d/a.jpg").await.as_deref(), Some("second"));
@@ -205,7 +215,7 @@ async fn undo_restores_each_files_own_value() {
     db.store(&[(files[0].clone(), vec![tag("XMP:Title", "A")]), (files[1].clone(), vec![])])
         .await
         .unwrap();
-    let batch = db.queue_edit(&files, &title(), Some("same")).await.unwrap();
+    let batch = queue_edit(&db, &files, &title(), Some("same")).await.unwrap();
     assert_eq!(title_of(&db, "/d/b.jpg").await.as_deref(), Some("same"));
     assert_eq!(db.undo(batch).await.unwrap(), 2);
     assert_eq!(title_of(&db, "/d/a.jpg").await.as_deref(), Some("A"));

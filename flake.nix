@@ -1,6 +1,12 @@
 {
   description = "Nomen — a native desktop file manager with metadata superpowers";
 
+  # Filled by CI. Nix asks before using it.
+  nixConfig = {
+    extra-substituters = [ "https://nomen.cachix.org" ];
+    extra-trusted-public-keys = [ "nomen.cachix.org-1:BjvRHcEHnKxnQP4cSa+sJlys9J2friz1P0N6/0wOVmU=" ];
+  };
+
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
     flake-utils.url = "github:numtide/flake-utils";

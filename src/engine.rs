@@ -2,21 +2,22 @@
 //! to call from any thread; changes that happen in the background are
 //! announced as [`Event`]s.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, anyhow, bail};
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::spawn_blocking;
 
 use crate::db::Db;
 use crate::fileops;
 use crate::index::watcher::FolderWatch;
 use crate::index::{index_folder, scan, stat, writer};
-use crate::metadata::Metadata;
+use crate::metadata::{Metadata, sidecar_path};
 use crate::model::*;
+use crate::preview::{self, Picture, Previews, Size};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -52,7 +53,12 @@ struct Inner {
     /// Likewise for indexing a whole tree.
     tree_job: AtomicU64,
     watch: Mutex<Option<FolderWatch>>,
+    /// Folders shown inside the open one. The watch is `None` where the
+    /// system doesn't support it.
+    expanded: Mutex<HashMap<String, Option<FolderWatch>>>,
+    previews: Arc<Previews>,
     queue_changed: Notify,
+    moves: writer::Moves,
     /// Batches that can be undone. Only this session's: undoing something
     /// from last week by accident would be a nasty surprise.
     undo: Mutex<Vec<i64>>,
@@ -60,8 +66,12 @@ struct Inner {
 
 impl Engine {
     /// Open the index in `data_dir` and resume any edits that had not been
-    /// written when Nomen last exited.
-    pub async fn open(data_dir: &Path) -> Result<(Self, mpsc::UnboundedReceiver<Event>)> {
+    /// written when Nomen last exited. `cache_dir` is where the desktop keeps
+    /// its thumbnails; without it there are none to share.
+    pub async fn open(
+        data_dir: &Path,
+        cache_dir: Option<PathBuf>,
+    ) -> Result<(Self, mpsc::UnboundedReceiver<Event>)> {
         let (events, receiver) = mpsc::unbounded_channel();
         let engine = Self {
             inner: Arc::new(Inner {
@@ -71,7 +81,10 @@ impl Engine {
                 folder_job: AtomicU64::new(0),
                 tree_job: AtomicU64::new(0),
                 watch: Mutex::default(),
+                expanded: Mutex::default(),
+                previews: Arc::new(Previews::new(cache_dir)),
                 queue_changed: Notify::new(),
+                moves: writer::Moves::default(),
                 undo: Mutex::default(),
             }),
         };
@@ -108,19 +121,26 @@ impl Engine {
         // Replaced first, so that changes during the initial scan are caught.
         let watch = FolderWatch::new(Path::new(folder), on_change).ok();
         *self.inner.watch.lock().unwrap() = watch;
+        self.inner.expanded.lock().unwrap().clear();
         self.index_in_background(folder.to_owned());
         Ok(listing)
     }
 
     /// The files in `folder` with what the index knows about them so far.
     pub async fn list(&self, folder: &str) -> Result<Listing> {
+        let columns = self.db().folder_columns(folder).await?;
+        let rows = self.contents(folder, &columns).await?;
+        Ok(Listing { folder: folder.to_owned(), columns, rows })
+    }
+
+    /// Like [`Self::list`], with the given columns instead of the folder's.
+    pub async fn contents(&self, folder: &str, columns: &[Column]) -> Result<Vec<FileRow>> {
         let path = PathBuf::from(folder);
         let files = spawn_blocking(move || scan(&path))
             .await?
             .with_context(|| format!("Cannot open {folder}"))?;
-        let columns = self.db().folder_columns(folder).await?;
-        let mut values = self.db().folder_values(folder, &columns).await?;
-        let rows = files
+        let mut values = self.db().folder_values(folder, columns).await?;
+        Ok(files
             .into_iter()
             .map(|f| FileRow {
                 values: values.remove(&f.path).unwrap_or_else(|| vec![None; columns.len()]),
@@ -130,8 +150,58 @@ impl Engine {
                 size_bytes: f.size_bytes,
                 mtime: f.mtime,
             })
-            .collect();
-        Ok(Listing { folder: folder.to_owned(), columns, rows })
+            .collect())
+    }
+
+    /// Index and watch a folder that is shown inside the open one, until
+    /// [`Self::collapse`] or [`Self::open_folder`] is called.
+    pub fn expand(&self, folder: &str) {
+        let (changed, changes) = watch::channel(());
+        let watch = FolderWatch::new(Path::new(folder), move || {
+            let _ = changed.send(());
+        });
+        // Dropped along with the watch, which also ends the task.
+        self.inner.expanded.lock().unwrap().insert(folder.to_owned(), watch.ok());
+        let (engine, folder, mut changes) = (self.clone(), folder.to_owned(), changes);
+        tokio::spawn(async move {
+            loop {
+                let wanted = || engine.inner.expanded.lock().unwrap().contains_key(&folder);
+                if engine.index(&folder, wanted).await.is_err() || changes.changed().await.is_err()
+                {
+                    return;
+                }
+            }
+        });
+    }
+
+    pub fn collapse(&self, folder: &str) {
+        self.inner.expanded.lock().unwrap().remove(folder);
+    }
+
+    /// What the index knows about each of `paths`, and whether it has a
+    /// sidecar file.
+    pub async fn tags(&self, paths: &[String]) -> Result<Vec<(Vec<Tag>, bool)>> {
+        let sidecars: Vec<PathBuf> = paths.iter().map(|p| sidecar_path(Path::new(p))).collect();
+        let sidecars =
+            spawn_blocking(move || sidecars.iter().map(|p| p.is_file()).collect::<Vec<_>>())
+                .await?;
+        let mut tags = Vec::with_capacity(paths.len());
+        for (path, sidecar) in paths.iter().zip(sidecars) {
+            tags.push((self.db().tags(path).await?, sidecar));
+        }
+        Ok(tags)
+    }
+
+    /// A picture of a file, if it has one.
+    pub async fn picture(&self, path: &str, kind: FileKind, size: Size) -> Option<Picture> {
+        let (previews, path) = (Arc::clone(&self.inner.previews), PathBuf::from(path));
+        spawn_blocking(move || previews.picture(&path, kind, size)).await.ok()?
+    }
+
+    /// The beginning of a text file, or `None` if it is something else.
+    pub async fn text(&self, path: &str) -> Option<String> {
+        let path = PathBuf::from(path);
+        spawn_blocking(move || preview::text(&path)).await.ok()?
     }
 
     fn index_in_background(&self, folder: String) {
@@ -217,17 +287,31 @@ impl Engine {
     // ─── Editing ────────────────────────────────────────────────────────────
 
     /// Set `column` to `input`, as typed by the user, for all of `paths`.
-    /// The index changes at once; the files follow in the background.
     pub async fn edit(&self, paths: Vec<String>, column: &ColumnSpec, input: &str) -> Result<()> {
-        let value = column.data_type.normalise(input).map_err(|e| anyhow!(e))?;
-        let wanted = paths.len();
-        let files: Vec<FileEntry> =
-            spawn_blocking(move || paths.iter().filter_map(|p| stat(Path::new(p))).collect())
-                .await?;
-        if files.len() != wanted {
-            bail!("Some of these files no longer exist");
+        let edit = |path| Edit { path, column: column.clone(), input: input.to_owned() };
+        self.edit_each(paths.into_iter().map(edit).collect()).await
+    }
+
+    /// Make all of `edits`, which are undone together. The index changes at
+    /// once; the files follow in the background.
+    pub async fn edit_each(&self, edits: Vec<Edit>) -> Result<()> {
+        if edits.is_empty() {
+            return Ok(());
         }
-        let batch = self.db().queue_edit(&files, column, value.as_deref()).await?;
+        let edits = spawn_blocking(move || {
+            edits
+                .into_iter()
+                .map(|e| {
+                    let value = e.column.data_type.normalise(&e.input).map_err(|e| anyhow!(e))?;
+                    let Some(file) = stat(Path::new(&e.path)) else {
+                        bail!("{} no longer exists", e.path)
+                    };
+                    Ok((file, e.column, value))
+                })
+                .collect::<Result<Vec<_>>>()
+        })
+        .await??;
+        let batch = self.db().queue_edits(&edits).await?;
         self.inner.undo.lock().unwrap().push(batch);
         self.inner.queue_changed.notify_one();
         Ok(())
@@ -256,14 +340,15 @@ impl Engine {
     /// Runs for as long as the application does.
     async fn write_back(self) {
         loop {
-            let result = writer::drain(self.db(), &self.inner.metadata, |written| {
-                for message in written.errors {
-                    self.emit(Event::WriteFailed { path: written.path.clone(), message });
-                }
-                let (parent, _) = crate::db::split_path(&written.path);
-                self.emit(Event::FolderChanged(parent.to_owned()));
-            })
-            .await;
+            let result =
+                writer::drain(self.db(), &self.inner.metadata, &self.inner.moves, |written| {
+                    for message in written.errors {
+                        self.emit(Event::WriteFailed { path: written.path.clone(), message });
+                    }
+                    let (parent, _) = crate::db::split_path(&written.path);
+                    self.emit(Event::FolderChanged(parent.to_owned()));
+                })
+                .await;
             if let Err(e) = result {
                 self.emit(Event::Error(format!("Cannot save edits: {e:#}")));
             }
@@ -283,6 +368,8 @@ impl Engine {
 
     pub async fn rename(&self, path: &str, name: &str) -> Result<String> {
         let (from, name) = (PathBuf::from(path), name.to_owned());
+        let mut moves = self.inner.moves.lock().await;
+        *moves += 1;
         let new = blocking(move || fileops::rename(&from, &name)).await?;
         let new = new.to_string_lossy().into_owned();
         self.db().rename(path, &new).await?;
@@ -293,6 +380,8 @@ impl Engine {
     pub async fn move_to(&self, paths: &[String], folder: &str) -> Result<()> {
         for path in paths {
             let (from, to) = (PathBuf::from(path), PathBuf::from(folder));
+            let mut moves = self.inner.moves.lock().await;
+            *moves += 1;
             let new = blocking(move || fileops::move_into(&from, &to)).await?;
             self.db().rename(path, &new.to_string_lossy()).await?;
         }
@@ -310,6 +399,8 @@ impl Engine {
 
     pub async fn trash(&self, paths: &[String]) -> Result<()> {
         let files: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+        let mut moves = self.inner.moves.lock().await;
+        *moves += 1;
         blocking(move || fileops::trash(&files)).await?;
         self.db().remove(paths).await?;
         Ok(())

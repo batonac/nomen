@@ -1,9 +1,19 @@
-import { CheckBox, ComboBox, LineEdit } from "std-widgets.slint";
-import { Bar, Theme, ToolButton } from "theme.slint";
+import { CheckBox, ComboBox, LineEdit, Slider } from "std-widgets.slint";
+import { Bar, Theme, ToggleButton, ToolButton } from "theme.slint";
 import { Breadcrumb, Segment } from "breadcrumb.slint";
-import { ColumnData, Grid, RowData } from "grid.slint";
+import { ColumnData, Grid } from "grid.slint";
+import { RowData, ViewMode } from "files.slint";
+import { ColumnView, GalleryView, IconView, PaneData, PaneRow, QuickLook } from "views.slint";
+import { ChipData, DetailData, FieldData, Info, Sidebar } from "sidebar.slint";
 
-export { ColumnData, RowData, Segment }
+export { ChipData, ColumnData, DetailData, FieldData, Info, PaneData, PaneRow, RowData, Segment, ViewMode }
+
+// A name for each mode, its icon and its shortcut, which is its place here.
+struct Mode {
+    mode: ViewMode,
+    label: string,
+    icon: image,
+}
 
 export component AppWindow inherits Window {
     title: root.folder-name == "" ? "Nomen" : "\{root.folder-name} — Nomen";
@@ -25,35 +35,71 @@ export component AppWindow inherits Window {
     callback go-up();
     callback list-children(path: string);
 
-    // ─── Grid ───
+    // ─── Files ───
+    in property <ViewMode> mode: ViewMode.icons;
     in property <[RowData]> rows;
     in property <[ColumnData]> columns;
     in property <length> columns-width;
     in property <length> name-width: 280px;
     in property <int> name-sort;
-    in-out property <int> current-row <=> grid.current-row;
-    in-out property <int> current-column <=> grid.current-column;
-    in-out property <bool> editing <=> grid.editing;
-    in-out property <string> edit-text <=> grid.edit-text;
-    out property <int> rows-per-page <=> grid.rows-per-page;
-    callback row-pressed <=> grid.pressed;
-    callback row-activated <=> grid.activated;
-    callback commit-edit <=> grid.commit;
-    callback cancel-edit <=> grid.cancel;
+    in-out property <int> current-row: -1;
+    in-out property <int> current-column: 1;
+    in-out property <bool> editing;
+    in-out property <string> edit-text;
+    // See `Editor.select`.
+    in property <int> edit-select: -1;
+    out property <int> rows-per-page: root.mode == ViewMode.icons ? icons.rows-per-page
+        : root.mode == ViewMode.columns ? panes.rows-per-page
+        : root.mode == ViewMode.gallery ? gallery.rows-per-page
+        : grid.rows-per-page;
+    // How many files there are next to each other.
+    out property <int> files-per-line: root.mode == ViewMode.icons ? icons.per-line : 1;
+    callback set-mode(mode: ViewMode);
+    callback row-pressed(row: int, column: int, toggle: bool, extend: bool, secondary: bool);
+    callback row-activated(row: int, column: int);
+    callback deselect();
+    callback commit-edit(rows: int, columns: int);
+    callback cancel-edit();
+    callback toggle-expanded(row: int);
     callback fill <=> grid.fill;
     callback sort <=> grid.sort;
     callback resize-column <=> grid.resize;
     callback move-column <=> grid.move-column;
     callback remove-column <=> grid.remove-column;
-    callback menu-open <=> grid.menu-open;
-    callback menu-edit <=> grid.menu-edit;
-    callback menu-rename <=> grid.menu-rename;
-    callback menu-fill <=> grid.menu-fill;
-    callback menu-copy <=> grid.menu-copy;
-    callback menu-move <=> grid.menu-move;
-    callback menu-reveal <=> grid.menu-reveal;
-    callback menu-trash <=> grid.menu-trash;
+    callback menu-open();
+    callback menu-look();
+    callback menu-edit();
+    callback menu-rename();
+    callback menu-fill();
+    callback menu-copy();
+    callback menu-move();
+    callback menu-reveal();
+    callback menu-trash();
     pure callback column-at <=> grid.column-at;
+
+    // For the views that have no headers to click on.
+    in property <[string]> sort-fields;
+    in property <int> sort-field;
+    in property <bool> sort-descending;
+    callback sort-by(index: int);
+
+    in property <length> icon-size: 96px;
+    callback resize-icons(size: length);
+    in property <[PaneData]> ancestors;
+    in property <[PaneData]> peek;
+    callback choose(path: string);
+
+    // ─── Preview and sidebar ───
+    in property <image> preview-image;
+    in property <string> preview-text;
+    in property <string> preview-kind;
+    in property <string> preview-name;
+    in property <bool> quick-look;
+    callback toggle-quick-look();
+    in property <bool> sidebar-open: true;
+    in property <length> sidebar-width: 300px;
+    callback toggle-sidebar();
+    callback resize-sidebar(width: length);
 
     // ─── Search ───
     in-out property <string> query <=> search.text;
@@ -85,8 +131,24 @@ export component AppWindow inherits Window {
 
     callback key(text: string, control: bool, shift: bool, alt: bool) -> bool;
 
-    public function reveal-current() { grid.reveal-current(); }
-    public function scroll-to-top() { grid.scroll-to-top(); }
+    public function reveal-current() {
+        if root.mode == ViewMode.icons {
+            icons.reveal-current();
+        } else if root.mode == ViewMode.columns {
+            panes.reveal-current();
+        } else if root.mode == ViewMode.gallery {
+            gallery.reveal-current();
+        } else {
+            grid.reveal-current();
+        }
+    }
+    public function scroll-to-top() {
+        icons.scroll-to-top();
+        panes.scroll-to-top();
+        gallery.scroll-to-top();
+        grid.scroll-to-top();
+    }
+    public function focus-sidebar() { sidebar.focus-first(); }
     public function focus-grid() { keys.focus(); }
     public function show-child-folders() { breadcrumb.show-children(); }
     public function focus-search() {
@@ -95,6 +157,29 @@ export component AppWindow inherits Window {
     }
 
     forward-focus: keys;
+
+    private property <bool> narrow: root.width < 1000px;
+    private property <bool> in-grid: root.mode == ViewMode.list || root.mode == ViewMode.spreadsheet;
+    private property <[Mode]> modes: [
+        { mode: ViewMode.icons, label: "Icons", icon: @image-url("icons/mode-icons.svg") },
+        { mode: ViewMode.list, label: "List", icon: @image-url("icons/mode-list.svg") },
+        { mode: ViewMode.columns, label: "Columns", icon: @image-url("icons/mode-columns.svg") },
+        { mode: ViewMode.gallery, label: "Gallery", icon: @image-url("icons/mode-gallery.svg") },
+        { mode: ViewMode.spreadsheet, label: "Spreadsheet", icon: @image-url("icons/mode-spreadsheet.svg") },
+    ];
+
+    sort-menu := ContextMenuArea {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        Menu {
+            for name[i] in root.sort-fields: MenuItem {
+                title: i != root.sort-field ? name : root.sort-descending ? "\{name}  ▼" : "\{name}  ▲";
+                activated => { root.sort-by(i); }
+            }
+        }
+    }
 
     views-menu := ContextMenuArea {
         // Opened by the button only.
@@ -130,6 +215,12 @@ export component AppWindow inherits Window {
         }
 
         VerticalLayout {
+            // Placed by hand so that it may depend on the size of the window,
+            // which then doesn't depend on it.
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
             Bar {
                 ToolButton {
                     icon: @image-url("icons/up.svg");
@@ -148,20 +239,42 @@ export component AppWindow inherits Window {
                         keys.focus();
                     }
                 }
+                HorizontalLayout {
+                    for entry in root.modes: ToggleButton {
+                        label: "\{entry.label} view";
+                        icon: entry.icon;
+                        checked: root.mode == entry.mode;
+                        clicked => { root.set-mode(entry.mode); }
+                    }
+                }
+                sort-button := ToolButton {
+                    icon: @image-url("icons/sort.svg");
+                    label: "Sort";
+                    clicked => {
+                        sort-menu.show({
+                            x: sort-button.absolute-position.x,
+                            y: sort-button.absolute-position.y + sort-button.height,
+                        });
+                    }
+                }
                 search := LineEdit {
-                    width: 240px;
+                    horizontal-stretch: 0;
+                    min-width: 90px;
+                    preferred-width: 220px;
+                    max-width: 220px;
                     placeholder-text: "Search names and metadata";
                     edited => { root.search-edited(); }
                     accepted => { keys.focus(); }
                 }
                 CheckBox {
-                    text: "Everywhere";
+                    text: root.narrow ? "" : "Everywhere";
                     checked <=> root.search-everywhere;
                     toggled => { root.search-edited(); }
                 }
-                views-button := ToolButton {
+                if root.mode == ViewMode.spreadsheet: views-button := ToolButton {
                     icon: @image-url("icons/view.svg");
-                    text: "Views";
+                    text: root.narrow ? "" : "Views";
+                    label: "Views";
                     clicked => {
                         views-menu.show({
                             x: views-button.absolute-position.x,
@@ -169,10 +282,17 @@ export component AppWindow inherits Window {
                         });
                     }
                 }
-                ToolButton {
+                if root.mode == ViewMode.spreadsheet: ToolButton {
                     icon: @image-url("icons/plus.svg");
-                    text: "Columns";
+                    text: root.narrow ? "" : "Columns";
+                    label: "Columns";
                     clicked => { root.show-column-form = !root.show-column-form; }
+                }
+                ToggleButton {
+                    icon: @image-url("icons/sidebar.svg");
+                    label: "Sidebar";
+                    checked: root.sidebar-open;
+                    clicked => { root.toggle-sidebar(); }
                 }
             }
 
@@ -278,13 +398,120 @@ export component AppWindow inherits Window {
                 Rectangle { horizontal-stretch: 1; }
             }
 
-            grid := Grid {
+            HorizontalLayout {
                 vertical-stretch: 1;
-                rows: root.rows;
-                columns: root.columns;
-                columns-width: root.columns-width;
-                name-width: root.name-width;
-                name-sort: root.name-sort;
+                // All views are always there, so that the functions above can
+                // reach them, but only the visible one is given any files.
+                ContextMenuArea {
+                    horizontal-stretch: 1;
+                    Menu {
+                        MenuItem { title: "Open"; activated => { root.menu-open(); } }
+                        MenuItem { title: "Quick Look"; activated => { root.menu-look(); } }
+                        MenuItem { title: "Show in File Manager"; activated => { root.menu-reveal(); } }
+                        MenuSeparator { }
+                        if root.mode == ViewMode.spreadsheet: MenuItem {
+                            title: "Edit Value";
+                            activated => { root.menu-edit(); }
+                        }
+                        if root.mode == ViewMode.spreadsheet: MenuItem {
+                            title: "Apply Value to Selected Files";
+                            activated => { root.menu-fill(); }
+                        }
+                        if root.mode == ViewMode.spreadsheet: MenuSeparator { }
+                        MenuItem { title: "Rename"; activated => { root.menu-rename(); } }
+                        MenuItem { title: "Copy to…"; activated => { root.menu-copy(); } }
+                        MenuItem { title: "Move to…"; activated => { root.menu-move(); } }
+                        MenuItem { title: "Move to Trash"; activated => { root.menu-trash(); } }
+                    }
+
+                    grid := Grid {
+                        visible: root.in-grid;
+                        rows: root.in-grid ? root.rows : [];
+                        columns: root.columns;
+                        columns-width: root.columns-width;
+                        name-width: root.name-width;
+                        name-sort: root.name-sort;
+                        spreadsheet: root.mode == ViewMode.spreadsheet;
+                        current-row <=> root.current-row;
+                        current-column <=> root.current-column;
+                        editing <=> root.editing;
+                        edit-text <=> root.edit-text;
+                        edit-select: root.edit-select;
+                        pressed(row, column, toggle, extend, secondary) => {
+                            root.row-pressed(row, column, toggle, extend, secondary);
+                        }
+                        activated(row, column) => { root.row-activated(row, column); }
+                        commit(rows, columns) => { root.commit-edit(rows, columns); }
+                        cancel => { root.cancel-edit(); }
+                        toggle-expanded(row) => { root.toggle-expanded(row); }
+                    }
+                    icons := IconView {
+                        visible: root.mode == ViewMode.icons;
+                        rows: self.visible ? root.rows : [];
+                        icon-size: root.icon-size;
+                        current-row: root.current-row;
+                        editing: root.editing;
+                        edit-text <=> root.edit-text;
+                        edit-select: root.edit-select;
+                        pressed(row, column, toggle, extend, secondary) => {
+                            root.row-pressed(row, column, toggle, extend, secondary);
+                        }
+                        activated(row, column) => { root.row-activated(row, column); }
+                        commit(rows, columns) => { root.commit-edit(rows, columns); }
+                        cancel => { root.cancel-edit(); }
+                        deselect => { root.deselect(); }
+                    }
+                    panes := ColumnView {
+                        visible: root.mode == ViewMode.columns;
+                        rows: self.visible ? root.rows : [];
+                        ancestors: root.ancestors;
+                        peek: root.peek;
+                        current-row: root.current-row;
+                        editing: root.editing;
+                        edit-text <=> root.edit-text;
+                        edit-select: root.edit-select;
+                        pressed(row, column, toggle, extend, secondary) => {
+                            root.row-pressed(row, column, toggle, extend, secondary);
+                        }
+                        activated(row, column) => { root.row-activated(row, column); }
+                        commit(rows, columns) => { root.commit-edit(rows, columns); }
+                        cancel => { root.cancel-edit(); }
+                        deselect => { root.deselect(); }
+                        chosen(path) => { root.choose(path); }
+                    }
+                    gallery := GalleryView {
+                        visible: root.mode == ViewMode.gallery;
+                        rows: self.visible ? root.rows : [];
+                        current-row: root.current-row;
+                        picture: root.preview-image;
+                        text: root.preview-text;
+                        kind: root.preview-kind;
+                        editing: root.editing && self.visible;
+                        edit-text <=> root.edit-text;
+                        edit-select: root.edit-select;
+                        pressed(row, column, toggle, extend, secondary) => {
+                            root.row-pressed(row, column, toggle, extend, secondary);
+                        }
+                        activated(row, column) => { root.row-activated(row, column); }
+                        commit(rows, columns) => { root.commit-edit(rows, columns); }
+                        cancel => { root.cancel-edit(); }
+                    }
+                    if root.quick-look: QuickLook {
+                        name: root.preview-name;
+                        picture: root.preview-image;
+                        text: root.preview-text;
+                        kind: root.preview-kind;
+                        close => { root.toggle-quick-look(); }
+                    }
+                }
+                sidebar := Sidebar {
+                    visible: root.sidebar-open;
+                    width: root.sidebar-open ? min(root.sidebar-width, root.width / 2) : 0px;
+                    picture: root.preview-image;
+                    text: root.preview-text;
+                    show-preview: root.mode != ViewMode.gallery;
+                    resized(width) => { root.resize-sidebar(width); }
+                }
             }
 
             Rectangle {
@@ -306,6 +533,13 @@ export component AppWindow inherits Window {
                         color: Theme.accent;
                         font-size: Theme.small-font-size;
                         vertical-alignment: center;
+                    }
+                    if root.mode == ViewMode.icons: Slider {
+                        width: 120px;
+                        minimum: 48;
+                        maximum: 256;
+                        value: root.icon-size / 1px;
+                        changed(value) => { root.resize-icons(value * 1px); }
                     }
                     VerticalLayout {
                         alignment: center;

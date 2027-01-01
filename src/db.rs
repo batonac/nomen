@@ -314,10 +314,20 @@ impl Db {
     /// Record freshly extracted files, replacing what was known about them.
     /// Edits that are still queued stay visible on top of the file's values.
     pub async fn store(&self, files: &[(FileEntry, Vec<Tag>)]) -> Result<()> {
+        self.store_if(files, |_| true).await
+    }
+
+    /// Like [`Self::store`], except for files that are no longer as they were
+    /// when `tags` were read, going by `is_current`.
+    pub async fn store_if(
+        &self,
+        files: &[(FileEntry, Vec<Tag>)],
+        is_current: impl Fn(&FileEntry) -> bool,
+    ) -> Result<()> {
         let now = now_ms();
         write_tx!(self, |tx| {
             for (entry, tags) in files {
-                let id = upsert_file(&tx, entry, Some(&entry.signature), now).await?;
+                let known = file_id(&tx, &entry.path).await?;
                 let mut wanted: HashMap<(&str, &str), &str> = tags
                     .iter()
                     .map(|t| ((t.namespace.as_str(), t.key.as_str()), t.value.as_str()))
@@ -326,10 +336,17 @@ impl Db {
                     &tx,
                     "SELECT namespace, key, new_value FROM write_queue
                      WHERE file_id = ?1 AND status = 'pending' ORDER BY id",
-                    [id],
+                    [known],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .await?;
+                // Only now: an edit that isn't among the queued ones any more
+                // has changed the file by this time, and its value must not
+                // be replaced with the one from before.
+                if !is_current(entry) {
+                    continue;
+                }
+                let id = upsert_file(&tx, entry, Some(&entry.signature), now).await?;
                 for (namespace, key, value) in &queued {
                     let (namespace, key): (&String, &String) = (namespace, key);
                     let value: &Option<String> = value;
@@ -464,25 +481,23 @@ impl Db {
 
     /// Show an edit in the index right away and queue it for its files.
     /// Returns the batch to pass to [`Db::undo`].
-    pub async fn queue_edit(
+    pub async fn queue_edits(
         &self,
-        files: &[FileEntry],
-        column: &ColumnSpec,
-        value: Option<&str>,
+        edits: &[(FileEntry, ColumnSpec, Option<String>)],
     ) -> Result<i64> {
         let now = now_ms();
-        let write = TagWrite {
-            namespace: column.namespace.clone(),
-            key: column.key.clone(),
-            value: value.map(str::to_owned),
-            is_list: column.data_type == DataType::Tags,
-        };
         write_tx!(self, |tx| {
             let batch = next_batch(&tx).await?;
-            for file in files {
+            for (file, column, value) in edits {
                 let id = match file_id(&tx, &file.path).await? {
                     Some(id) => id,
                     None => upsert_file(&tx, file, None, now).await?,
+                };
+                let write = TagWrite {
+                    namespace: column.namespace.clone(),
+                    key: column.key.clone(),
+                    value: value.clone(),
+                    is_list: column.data_type == DataType::Tags,
                 };
                 queue_write(&tx, id, batch, column.write_dest, &write, now).await?;
             }
