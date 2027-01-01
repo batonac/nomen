@@ -225,7 +225,11 @@ pub fn format_size(bytes: i64) -> String {
     format!("{value:.1} {}", UNITS[unit])
 }
 
+/// A dash if it isn't known.
 pub fn format_time(ms: i64) -> String {
+    if ms == 0 {
+        return "—".to_owned();
+    }
     let Ok(time) = jiff::Timestamp::from_millisecond(ms) else { return String::new() };
     time.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%b %-d, %Y %H:%M").to_string()
 }

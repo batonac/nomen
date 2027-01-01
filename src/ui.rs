@@ -206,6 +206,9 @@ impl Controller {
         let load = async move {
             let (widths, last) = (db.setting(COLUMN_WIDTHS).await, db.setting(LAST_FOLDER).await);
             let view = db.setting(views::VIEW_SETTINGS).await;
+            let last = last.ok().flatten();
+            let last = tokio::task::spawn_blocking(|| last.filter(|f| Path::new(f).is_dir()));
+            let last = last.await.ok().flatten();
             (widths, last, view, db.setting(sidebar::SIDEBAR_FIELDS).await)
         };
         self.spawn(load, move |this, (widths, last, view, fields)| {
@@ -219,7 +222,6 @@ impl Controller {
             if let Ok(Some(widths)) = widths {
                 this.state.borrow_mut().widths = serde_json::from_str(&widths).unwrap_or_default();
             }
-            let last = last.ok().flatten().filter(|f| Path::new(f).is_dir());
             match folder.or(last) {
                 Some(folder) => this.go_to(&folder),
                 None => this.go_to("~"),
@@ -405,14 +407,22 @@ impl Controller {
     /// Go to a path given by the user, which may be relative or a file.
     fn go_to(self: &Rc<Self>, input: &str) {
         let path = resolve(input.trim(), &self.state.borrow().folder);
-        if path.is_dir() {
-            self.navigate(path.to_string_lossy().into_owned(), None);
-        } else if let Some(parent) = path.parent().filter(|_| path.exists()) {
-            let select = path.to_string_lossy().into_owned();
-            self.navigate(parent.to_string_lossy().into_owned(), Some(select));
-        } else {
-            self.fail(format!("There is no folder at {}", path.display()));
-        }
+        // On a slow drive even that can take long.
+        let request = self.next_request();
+        let look = tokio::task::spawn_blocking(move || (path.is_dir(), path.exists(), path));
+        self.attempt(look, move |this, (is_folder, exists, path)| {
+            if this.request.get() != request {
+                return;
+            }
+            if is_folder {
+                this.navigate(path.to_string_lossy().into_owned(), None);
+            } else if let Some(parent) = path.parent().filter(|_| exists) {
+                let select = path.to_string_lossy().into_owned();
+                this.navigate(parent.to_string_lossy().into_owned(), Some(select));
+            } else {
+                this.fail(format!("There is no folder at {}", path.display()));
+            }
+        });
     }
 
     fn go_up(self: &Rc<Self>) {

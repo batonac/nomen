@@ -6,6 +6,7 @@
 //! * [`metadata`]: reading and writing embedded tags and xattrs
 //! * [`index`]: keeps the index in step with the filesystem, and files with edits
 //! * [`thumbnailer`]: pictures of files made by the system
+//! * [`mounts`]: drives that had better not be looked at without need
 //! * [`places`]: the system's standard folders, pinned folders and drives
 //! * [`engine`]: the async API the UI talks to
 //! * [`ui`]: the Slint front end
@@ -17,6 +18,7 @@ pub mod fileops;
 pub mod index;
 pub mod metadata;
 pub mod model;
+pub mod mounts;
 pub mod places;
 pub mod presets;
 pub mod preview;

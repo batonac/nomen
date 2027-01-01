@@ -82,8 +82,9 @@ drives. It follows the system and changes along with it:
 
 Where Nomen can change them, press Ctrl+D or right-click a folder to pin it, drag
 pins to arrange them, and right-click to remove them, which other programs see as
-well. Anything else can be hidden. Drives that are mounted on use are left alone
-until you open them.
+well. Anything else can be hidden. Network drives, and those that are mounted on use,
+are left alone until you open them, also where they appear among other folders.
+**Index Subfolders** skips them unless it starts on one.
 
 ### In the sidebar with metadata
 

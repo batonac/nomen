@@ -14,9 +14,10 @@ use tokio::task::spawn_blocking;
 use crate::db::Db;
 use crate::fileops;
 use crate::index::watcher::FolderWatch;
-use crate::index::{index_folder, scan, stat, writer};
+use crate::index::{FAR, index_folder, is_far, scan, stat, writer};
 use crate::metadata::Metadata;
 use crate::model::*;
+use crate::mounts::Mounts;
 use crate::preview::{self, Picture, Previews, Size};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -189,13 +190,16 @@ impl Engine {
     /// A picture of a file, if it has one.
     pub async fn picture(&self, path: &str, kind: FileKind, size: Size) -> Option<Picture> {
         let (previews, path) = (Arc::clone(&self.inner.previews), PathBuf::from(path));
-        spawn_blocking(move || previews.picture(&path, kind, size)).await.ok()?
+        let draw = move || if is_far(&path) { None } else { previews.picture(&path, kind, size) };
+        spawn_blocking(draw).await.ok()?
     }
 
     /// The beginning of a text file, or `None` if it is something else.
     pub async fn text(&self, path: &str) -> Option<String> {
         let path = PathBuf::from(path);
-        spawn_blocking(move || preview::text(&path)).await.ok()?
+        spawn_blocking(move || if is_far(&path) { None } else { preview::text(&path) })
+            .await
+            .ok()?
     }
 
     fn index_in_background(&self, folder: String) {
@@ -240,8 +244,13 @@ impl Engine {
             if self.index(text, current).await.is_ok() {
                 visited += 1;
             }
-            let found = spawn_blocking(move || subfolders(&path)).await?;
-            queue.extend(found);
+            // Drives far away only if the walk starts there.
+            let found = spawn_blocking(move || {
+                let (mut found, mounts) = (subfolders(&path), Mounts::load());
+                found.retain(|folder| !mounts.is_remote_drive(folder));
+                found
+            });
+            queue.extend(found.await?);
         }
         Ok(visited)
     }
@@ -259,7 +268,10 @@ impl Engine {
         let mut rows = self.db().search(query, folder, columns).await?;
         rows = spawn_blocking(move || {
             // The index may lag behind folders that aren't open.
-            rows.retain(|r| std::fs::symlink_metadata(&r.path).is_ok());
+            let mounts = Mounts::load();
+            rows.retain(|r| {
+                mounts.is_remote(Path::new(&r.path)) || std::fs::symlink_metadata(&r.path).is_ok()
+            });
             rows
         })
         .await?;
@@ -300,6 +312,9 @@ impl Engine {
                     let Some(file) = stat(Path::new(&e.path)) else {
                         bail!("{} no longer exists", e.path)
                     };
+                    if file.signature == FAR {
+                        bail!("{} is on another drive and can only be changed there", e.path)
+                    }
                     Ok((file, e.column, value))
                 })
                 .collect::<Result<Vec<_>>>()
