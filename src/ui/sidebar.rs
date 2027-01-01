@@ -440,9 +440,11 @@ fn own_field(tag: &str) -> Result<ColumnSpec, String> {
     let field = ColumnSpec::from_tag(label, tag, DataType::Text)?;
     let probe =
         Tag { namespace: field.namespace.clone(), key: field.key.clone(), value: String::new() };
-    match crate::fields::column_for_tag(&probe, Path::new("a.jpg")) {
-        Some(_) => Ok(field),
-        None => Err(format!("{} describes the contents and can't be edited", tag.trim())),
+    // Any file can have most of them, but some are only for notes.
+    let editable = |name| crate::fields::column_for_tag(&probe, Path::new(name)).is_some();
+    match editable("a.jpg") || editable("a.md") {
+        true => Ok(field),
+        false => Err(format!("{} describes the contents and can't be edited", tag.trim())),
     }
 }
 

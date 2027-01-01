@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use crate::metadata::{documents, matroska, svg};
+use crate::metadata::{documents, front_matter, matroska, svg};
 use crate::model::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +100,8 @@ enum Family {
     Office,
     /// The same for a drawing.
     Svg,
+    /// Properties at the top of the text.
+    Markdown,
     /// Nothing can be written into these. Raw photos could be, but every
     /// photo editor treats them as negatives and leaves them alone.
     Opaque,
@@ -116,6 +118,7 @@ fn family(path: &Path) -> Family {
         "mp4" | "m4v" | "m4a" | "mov" | "3gp" => Family::QuickTime,
         "mkv" | "mka" | "webm" => Family::Matroska,
         _ if svg::is_svg(path) => Family::Svg,
+        _ if front_matter::is_markdown(path) => Family::Markdown,
         _ if documents::is_document(path) => Family::Office,
         _ => Family::Opaque,
     }
@@ -127,6 +130,7 @@ fn holds_xmp(path: &Path, key: &str) -> bool {
         Family::Exif | Family::Xmp | Family::QuickTime => true,
         Family::Office => documents::has_room(path, key),
         Family::Svg => svg::is_key(key),
+        Family::Markdown => front_matter::is_key(key),
         _ => false,
     }
 }
@@ -195,6 +199,7 @@ pub fn column_for_tag(tag: &Tag, path: &Path) -> Option<ColumnSpec> {
         "XMP" if !holds_xmp(path, &tag.key) => return None,
         "XMP" | "EXIF" | "IPTC" | "ID3" | "Vorbis" | "PDF" => WriteDest::Embedded,
         "Matroska" if matroska::is_key(&tag.key) => WriteDest::Embedded,
+        front_matter::NAMESPACE if family(path) == Family::Markdown => WriteDest::Embedded,
         // Mostly the structure of the video itself.
         "QuickTime" if ["Title", "Artist", "Album", "Genre", "Comment"].contains(&&*tag.key) => {
             WriteDest::Embedded
@@ -229,6 +234,7 @@ mod tests {
             ("letter.odt", FileKind::Document),
             ("letter.docx", FileKind::Document),
             ("book.epub", FileKind::Document),
+            ("note.md", FileKind::Document),
             ("drawing.svg", FileKind::Image),
             ("drawing.eps", FileKind::Image),
             ("print.ps", FileKind::Document),

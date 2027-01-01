@@ -98,6 +98,10 @@ until you open them.
   OpenDocument and Microsoft Office files get the title, author, description and
   tags that LibreOffice and Office show as the document's properties. PDF and
   PostScript get them both as XMP and in their own older form.
+- Markdown files get them as front matter, the properties at the top that Obsidian,
+  Jekyll, Hugo and others use, in YAML or TOML. Your comments, order and
+  formatting stay. A file that has none gets some with the first edit, and loses
+  them with the last. Any other property is a tag like `Frontmatter:status`.
 - EPUB books get them where e-readers look, and ratings where calibre does.
   Separate several authors with semicolons. SVG drawings get the title and
   description that browsers show, and the rest as Inkscape's document properties.

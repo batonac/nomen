@@ -23,7 +23,7 @@ const WORKERS: usize = 4;
 
 /// Part of the signatures. Change it to have all files read again, when that
 /// gives other tags than before.
-const READER: &str = "r5";
+const READER: &str = "r6";
 
 /// Describe one file. `None` if it is gone, or its name is not valid Unicode.
 pub fn stat(path: &Path) -> Option<FileEntry> {
