@@ -1,0 +1,1360 @@
+//! The Slint front end. [`Controller`] lives on the UI thread and holds all
+//! state the window shows; slow work goes to the [`Engine`] on Tokio's
+//! threads and comes back through [`Controller::spawn`].
+
+mod rows;
+
+use std::cell::{Cell, RefCell};
+use std::cmp::Ordering;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use slint::platform::Key;
+use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use tokio::sync::mpsc::UnboundedReceiver;
+
+use crate::engine::{Engine, Event, Listing};
+use crate::model::*;
+use crate::presets::PRESETS;
+use rows::{Field, RowModel};
+
+mod generated {
+    #![allow(clippy::all, clippy::pedantic)]
+    slint::include_modules!();
+}
+pub use generated::AppWindow;
+use generated::{ColumnData, RowData, Segment};
+
+const LAST_FOLDER: &str = "last_folder";
+const COLUMN_WIDTHS: &str = "column_widths";
+/// Indexing reports progress many times a second; refresh less often.
+const REFRESH_INTERVAL: Duration = Duration::from_millis(150);
+const SEARCH_DELAY: Duration = Duration::from_millis(150);
+const SAVE_DELAY: Duration = Duration::from_millis(500);
+
+/// Show the window and run until it is closed.
+pub fn run(engine: Engine, events: UnboundedReceiver<Event>, folder: Option<String>) -> Result<()> {
+    let window = AppWindow::new().context("Cannot create the window")?;
+    let _controller = Controller::start(window.clone_strong(), engine, events, folder);
+    window.run().context("The user interface failed")
+}
+
+/// Something that needs the user's consent.
+enum Question {
+    Trash(Vec<String>),
+    Fill { paths: Vec<String>, column: Column, value: String },
+}
+
+struct State {
+    folder: String,
+    rows: Rc<RefCell<Vec<FileRow>>>,
+    /// The metadata columns.
+    columns: Vec<Column>,
+    /// Widths of the name column and the built-in ones, by title.
+    widths: serde_json::Map<String, serde_json::Value>,
+    /// What to sort by, and whether descending. Search results start out
+    /// unsorted, with the best match first.
+    sort: Option<(Field, bool)>,
+    selection: HashSet<String>,
+    /// Where a range selection started.
+    anchor: usize,
+    searching: bool,
+    question: Option<Question>,
+}
+
+pub struct Controller {
+    window: AppWindow,
+    engine: Engine,
+    state: RefCell<State>,
+    model: Rc<RowModel>,
+    /// Identifies the latest navigation or search; results of older ones
+    /// that arrive late are ignored.
+    request: Cell<u64>,
+    /// The folder changed while it could not be refreshed.
+    stale: Cell<bool>,
+    refreshing: Cell<bool>,
+    /// Counts edits, to recognise a refresh that predates one.
+    edits: Cell<u64>,
+    refresh_timer: Timer,
+    search_timer: Timer,
+    save_timer: Timer,
+}
+
+impl Controller {
+    pub fn start(
+        window: AppWindow,
+        engine: Engine,
+        events: UnboundedReceiver<Event>,
+        folder: Option<String>,
+    ) -> Rc<Self> {
+        let rows = Rc::<RefCell<Vec<FileRow>>>::default();
+        let model = Rc::new(RowModel::new(Rc::clone(&rows)));
+        window.set_rows(ModelRc::from(Rc::clone(&model)));
+        window.set_presets(strings(PRESETS.iter().map(|p| p.name)));
+        window.set_data_types(strings(DataType::ALL.iter().map(|t| t.as_str())));
+
+        let this = Rc::new(Self {
+            window,
+            engine,
+            state: RefCell::new(State {
+                folder: String::new(),
+                rows,
+                columns: Vec::new(),
+                widths: serde_json::Map::new(),
+                sort: Some((Field::Name, false)),
+                selection: HashSet::new(),
+                anchor: 0,
+                searching: false,
+                question: None,
+            }),
+            model,
+            request: Cell::new(0),
+            stale: Cell::new(false),
+            refreshing: Cell::new(false),
+            edits: Cell::new(0),
+            refresh_timer: Timer::default(),
+            search_timer: Timer::default(),
+            save_timer: Timer::default(),
+        });
+        this.connect();
+        this.listen(events);
+        this.load_views();
+        this.restore(folder);
+        this
+    }
+
+    /// Open the folder asked for on the command line, or else the last one.
+    fn restore(self: &Rc<Self>, folder: Option<String>) {
+        let db = self.engine.db().clone();
+        let load = async move { (db.setting(COLUMN_WIDTHS).await, db.setting(LAST_FOLDER).await) };
+        self.spawn(load, move |this, (widths, last)| {
+            if let Ok(Some(widths)) = widths {
+                this.state.borrow_mut().widths = serde_json::from_str(&widths).unwrap_or_default();
+            }
+            let last = last.ok().flatten().filter(|f| Path::new(f).is_dir());
+            match folder.or(last) {
+                Some(folder) => this.go_to(&folder),
+                None => this.go_to("~"),
+            }
+        });
+    }
+
+    fn connect(self: &Rc<Self>) {
+        // Callbacks are stored in the window, which the controller owns, so
+        // they hold weak references to avoid keeping each other alive.
+        macro_rules! on {
+            ($register:ident, |$this:ident $(, $arg:ident)*| $body:expr) => {{
+                let weak = Rc::downgrade(self);
+                self.window.$register(move |$($arg),*| {
+                    let Some($this) = weak.upgrade() else { return Default::default() };
+                    $body
+                });
+            }};
+        }
+        on!(on_navigate, |this, path| this.go_to(&path));
+        on!(on_go_up, |this| this.go_up());
+        on!(on_list_children, |this, path| this.list_children(&path));
+        on!(on_key, |this, text, control, shift, alt| this.key(&text, control, shift, alt));
+
+        on!(on_row_pressed, |this, row, column, toggle, extend, secondary| {
+            this.press(row, column, toggle, extend, secondary)
+        });
+        on!(on_row_activated, |this, row, column| this.activate(row, column));
+        on!(on_commit_edit, |this, rows, columns| this.commit_edit(rows, columns));
+        on!(on_cancel_edit, |this| this.end_edit());
+        on!(on_fill, |this, from, to| this.ask_to_fill(from, to));
+        on!(on_sort, |this, column| this.sort_by(column));
+        on!(on_resize_column, |this, column, width| this.resize_column(column, width));
+        on!(on_move_column, |this, column, by| this.move_column(column, by));
+        on!(on_remove_column, |this, column| this.remove_column(column));
+        on!(on_column_at, |this, x| this.column_at(x));
+
+        on!(on_menu_open, |this| this.open_current());
+        on!(on_menu_edit, |this| this.begin_edit());
+        on!(on_menu_rename, |this| this.begin_rename());
+        on!(on_menu_fill, |this| this.ask_to_fill_selection());
+        on!(on_menu_copy, |this| this.transfer(true));
+        on!(on_menu_move, |this| this.transfer(false));
+        on!(on_menu_reveal, |this| this.reveal());
+        on!(on_menu_trash, |this| this.ask_to_trash());
+
+        on!(on_search_edited, |this| this.search_soon());
+        on!(on_apply_preset, |this, index| this.apply_preset(index));
+        on!(on_add_column, |this, label, tag, data_type, sidecar| {
+            this.add_column(&label, &tag, &data_type, sidecar)
+        });
+        on!(on_apply_view, |this, name| this.apply_view(name.into()));
+        on!(on_save_view, |this, name| this.save_view(&name));
+        on!(on_delete_view, |this, name| this.delete_view(name.into()));
+
+        on!(on_confirm, |this| this.confirm());
+        on!(on_dismiss, |this| this.dismiss());
+        on!(on_toggle_tree_indexing, |this| this.toggle_tree_indexing());
+    }
+
+    // ─── Plumbing ───────────────────────────────────────────────────────────
+
+    /// Run `work` in the background, then hand its result to `then` on the
+    /// UI thread.
+    fn spawn<T: Send + 'static>(
+        self: &Rc<Self>,
+        work: impl Future<Output = T> + Send + 'static,
+        then: impl FnOnce(&Rc<Self>, T) + 'static,
+    ) {
+        let weak = Rc::downgrade(self);
+        let task = tokio::spawn(work);
+        let result = slint::spawn_local(async move {
+            let result = task.await;
+            let Some(this) = weak.upgrade() else { return };
+            match result {
+                Ok(value) => then(&this, value),
+                Err(e) => this.fail(format!("Internal error: {e}")),
+            }
+        });
+        // Only fails when the event loop has ended, and the window with it.
+        let _ = result;
+    }
+
+    /// Like [`Self::spawn`] for work that may fail, showing the error if so.
+    fn attempt<T: Send + 'static, E: Into<anyhow::Error> + Send + 'static>(
+        self: &Rc<Self>,
+        work: impl Future<Output = Result<T, E>> + Send + 'static,
+        then: impl FnOnce(&Rc<Self>, T) + 'static,
+    ) {
+        self.spawn(work, |this, result| match result {
+            Ok(value) => then(this, value),
+            Err(e) => {
+                this.fail(format!("{:#}", e.into()));
+                // What is on screen may be ahead of what really happened.
+                this.refresh_soon();
+            }
+        });
+    }
+
+    fn fail(&self, message: String) {
+        self.window.set_error(message.into());
+    }
+
+    fn listen(self: &Rc<Self>, mut events: UnboundedReceiver<Event>) {
+        let weak = Rc::downgrade(self);
+        let result = slint::spawn_local(async move {
+            while let Some(event) = events.recv().await {
+                let Some(this) = weak.upgrade() else { return };
+                this.handle(event);
+            }
+        });
+        let _ = result;
+    }
+
+    fn handle(self: &Rc<Self>, event: Event) {
+        match event {
+            Event::FolderChanged(folder) => {
+                let state = self.state.borrow();
+                if state.searching || folder == state.folder {
+                    drop(state);
+                    self.refresh_soon();
+                }
+            }
+            Event::Indexing { folder, done, total } => {
+                let here = folder == self.state.borrow().folder;
+                if done < total && (here || self.window.get_indexing_tree()) {
+                    let place = if here { String::new() } else { format!(" in {folder}") };
+                    self.window
+                        .set_activity(format!("Reading metadata{place}: {done} of {total}").into());
+                } else if done >= total && !self.window.get_indexing_tree() {
+                    self.window.set_activity(SharedString::new());
+                }
+            }
+            Event::WriteFailed { path, message } => {
+                let name = crate::db::split_path(&path).1;
+                self.fail(format!("Could not save the change to {name}: {message}"));
+            }
+            Event::Error(message) => self.fail(message),
+        }
+    }
+
+    // ─── Browsing ───────────────────────────────────────────────────────────
+
+    /// Go to a path given by the user, which may be relative or a file.
+    fn go_to(self: &Rc<Self>, input: &str) {
+        let path = resolve(input.trim(), &self.state.borrow().folder);
+        if path.is_dir() {
+            self.navigate(path.to_string_lossy().into_owned(), None);
+        } else if let Some(parent) = path.parent().filter(|_| path.exists()) {
+            let select = path.to_string_lossy().into_owned();
+            self.navigate(parent.to_string_lossy().into_owned(), Some(select));
+        } else {
+            self.fail(format!("There is no folder at {}", path.display()));
+        }
+    }
+
+    fn go_up(self: &Rc<Self>) {
+        let folder = self.state.borrow().folder.clone();
+        if let Some(parent) = Path::new(&folder).parent() {
+            self.navigate(parent.to_string_lossy().into_owned(), Some(folder.clone()));
+        }
+    }
+
+    fn navigate(self: &Rc<Self>, folder: String, select: Option<String>) {
+        let request = self.next_request();
+        self.window.set_error(SharedString::new());
+        let engine = self.engine.clone();
+        let work = async move { engine.open_folder(&folder).await };
+        self.attempt(work, move |this, listing| {
+            if this.request.get() == request {
+                this.show_folder(listing, select);
+            }
+        });
+    }
+
+    fn next_request(&self) -> u64 {
+        self.request.set(self.request.get() + 1);
+        self.request.get()
+    }
+
+    fn show_folder(self: &Rc<Self>, listing: Listing, select: Option<String>) {
+        let window = &self.window;
+        window.set_editing(false);
+        window.set_query(SharedString::new());
+        window.set_activity(SharedString::new());
+        window.set_folder(listing.folder.as_str().into());
+        let name = crate::db::split_path(&listing.folder).1;
+        window.set_folder_name(if name.is_empty() { "/" } else { name }.into());
+        window.set_segments(ModelRc::new(VecModel::from(segments(&listing.folder))));
+        self.dismiss();
+        {
+            let mut state = self.state.borrow_mut();
+            state.folder = listing.folder.clone();
+            state.searching = false;
+            state.selection.clear();
+            // Another folder's metadata columns may be different ones.
+            if matches!(state.sort, None | Some((Field::Custom(_) | Field::Folder, _))) {
+                state.sort = Some((Field::Name, false));
+            }
+        }
+        window.set_current_column(1);
+        window.set_current_row(-1);
+        self.set_columns(listing.columns);
+        self.show_rows(listing.rows);
+
+        let start = select
+            .and_then(|path| self.state.borrow().rows.borrow().iter().position(|r| r.path == path));
+        match start {
+            Some(row) => self.select_only(row),
+            None => window.invoke_scroll_to_top(),
+        }
+        let db = self.engine.db().clone();
+        self.attempt(async move { db.set_setting(LAST_FOLDER, &listing.folder).await }, |_, ()| {});
+    }
+
+    /// Put `rows` in the grid in the current order, keeping the current row
+    /// and selection on the same files.
+    fn show_rows(&self, mut rows: Vec<FileRow>) {
+        let mut state = self.state.borrow_mut();
+        sort_rows(&mut rows, state.sort, &state.columns);
+
+        let old = state.rows.replace(rows);
+        let current = usize::try_from(self.window.get_current_row()).ok();
+        let current = current.and_then(|i| old.get(i)).map(|r| r.path.as_str());
+        let rows = state.rows.borrow();
+        let current = current.and_then(|path| rows.iter().position(|r| r.path == path));
+        let present: HashSet<&str> = rows.iter().map(|r| r.path.as_str()).collect();
+        let selection: HashSet<String> =
+            state.selection.iter().filter(|p| present.contains(p.as_str())).cloned().collect();
+        drop(rows);
+        state.anchor = current.unwrap_or(0);
+        state.selection = selection;
+        drop(state);
+
+        self.window.set_current_row(current.map_or(-1, to_int));
+        self.sync_selection();
+        self.model.update_from(&old);
+    }
+
+    /// Bring the grid up to date with the index, unless the user is in the
+    /// middle of an edit: then it happens when they are done.
+    fn refresh_soon(self: &Rc<Self>) {
+        self.stale.set(true);
+        if self.refresh_timer.running() || self.refreshing.get() || self.window.get_editing() {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        self.refresh_timer.start(TimerMode::SingleShot, REFRESH_INTERVAL, move || {
+            if let Some(this) = weak.upgrade() {
+                this.refresh();
+            }
+        });
+    }
+
+    fn refresh(self: &Rc<Self>) {
+        if self.refreshing.get() || self.window.get_editing() {
+            return;
+        }
+        self.stale.set(false);
+        self.refreshing.set(true);
+        let (request, edits) = (self.request.get(), self.edits.get());
+        let (searching, folder) = {
+            let state = self.state.borrow();
+            (state.searching, state.folder.clone())
+        };
+        let search = searching.then(|| self.search_work());
+        let engine = self.engine.clone();
+        let columns = self.state.borrow().columns.clone();
+        let work = async move {
+            if let Some(search) = search {
+                return search.await.map(Some);
+            }
+            let listing = engine.list(&folder).await?;
+            // If the columns are just being changed the values don't line up
+            // with those on screen, and it takes another try.
+            Ok((listing.columns == columns).then_some(listing.rows))
+        };
+        self.spawn(work, move |this, rows: Result<Option<Vec<FileRow>>>| {
+            this.refreshing.set(false);
+            // An edit made since this refresh began would vanish from view.
+            let outdated = this.edits.get() != edits || this.window.get_editing();
+            if this.request.get() == request {
+                match rows {
+                    Ok(Some(rows)) if !outdated => this.show_rows(rows),
+                    Ok(_) => this.stale.set(true),
+                    Err(e) => this.fail(format!("{e:#}")),
+                }
+            }
+            if this.stale.get() {
+                this.refresh_soon();
+            }
+        });
+    }
+
+    fn list_children(self: &Rc<Self>, path: &str) {
+        let (engine, path) = (self.engine.clone(), path.to_owned());
+        self.attempt(async move { engine.children(&path).await }, |this, names| {
+            this.window.set_child_folders(strings(names.iter().map(String::as_str)));
+            if !names.is_empty() {
+                this.window.invoke_show_child_folders();
+            }
+        });
+    }
+
+    // ─── Searching ──────────────────────────────────────────────────────────
+
+    fn search_soon(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.search_timer.start(TimerMode::SingleShot, SEARCH_DELAY, move || {
+            if let Some(this) = weak.upgrade() {
+                this.search();
+            }
+        });
+    }
+
+    fn search_work(&self) -> impl Future<Output = Result<Vec<FileRow>>> + Send + use<> {
+        let engine = self.engine.clone();
+        let query = self.window.get_query().to_string();
+        let state = self.state.borrow();
+        let folder = (!self.window.get_search_everywhere()).then(|| state.folder.clone());
+        let columns = state.columns.clone();
+        async move { engine.search(&query, folder.as_deref(), &columns).await }
+    }
+
+    fn search(self: &Rc<Self>) {
+        if self.window.get_query().trim().is_empty() {
+            if self.state.borrow().searching {
+                let folder = self.state.borrow().folder.clone();
+                self.navigate(folder, None);
+            }
+            return;
+        }
+        let request = self.next_request();
+        self.attempt(self.search_work(), move |this, rows| {
+            if this.request.get() != request {
+                return;
+            }
+            {
+                let mut state = this.state.borrow_mut();
+                state.searching = true;
+                state.sort = None;
+                state.selection.clear();
+            }
+            this.window.set_editing(false);
+            this.window.set_current_row(-1);
+            this.sync_columns();
+            this.show_rows(rows);
+            this.window.invoke_scroll_to_top();
+        });
+    }
+
+    fn end_search(self: &Rc<Self>) {
+        self.search_timer.stop();
+        self.window.set_query(SharedString::new());
+        self.search();
+        self.window.invoke_focus_grid();
+    }
+
+    fn toggle_tree_indexing(self: &Rc<Self>) {
+        if self.window.get_indexing_tree() {
+            self.engine.stop_indexing_tree();
+            return;
+        }
+        self.window.set_indexing_tree(true);
+        self.window.set_activity("Looking for changes…".into());
+        let (engine, folder) = (self.engine.clone(), self.state.borrow().folder.clone());
+        self.spawn(async move { engine.index_tree(&folder).await }, |this, result| {
+            this.window.set_indexing_tree(false);
+            this.window.set_activity(match result {
+                Ok(count) => format!("Indexed {count} folders").into(),
+                Err(e) => {
+                    this.fail(format!("{e:#}"));
+                    SharedString::new()
+                }
+            });
+        });
+    }
+
+    // ─── Selection and keyboard ─────────────────────────────────────────────
+
+    fn press(self: &Rc<Self>, row: i32, column: i32, toggle: bool, extend: bool, secondary: bool) {
+        if self.window.get_editing() {
+            self.commit_edit(0, 0);
+        }
+        self.window.invoke_focus_grid();
+        let Ok(index) = usize::try_from(row) else { return };
+        let Some(path) = self.path_at(index) else { return };
+        self.window.set_current_row(row);
+        self.window.set_current_column(column);
+        if secondary && self.state.borrow().selection.contains(&path) {
+            // A menu for the whole selection.
+        } else if extend {
+            self.extend_to(index);
+        } else {
+            let mut state = self.state.borrow_mut();
+            state.anchor = index;
+            if !toggle || secondary {
+                state.selection = HashSet::from([path]);
+            } else if !state.selection.remove(&path) {
+                state.selection.insert(path);
+            }
+        }
+        self.sync_selection();
+    }
+
+    fn path_at(&self, row: usize) -> Option<String> {
+        self.state.borrow().rows.borrow().get(row).map(|r| r.path.clone())
+    }
+
+    fn select_only(&self, row: usize) {
+        let Some(path) = self.path_at(row) else { return };
+        {
+            let mut state = self.state.borrow_mut();
+            state.selection = HashSet::from([path]);
+            state.anchor = row;
+        }
+        self.window.set_current_row(to_int(row));
+        self.sync_selection();
+        self.window.invoke_reveal_current();
+    }
+
+    fn extend_to(&self, row: usize) {
+        let mut state = self.state.borrow_mut();
+        let range = state.anchor.min(row)..=state.anchor.max(row);
+        let paths = state
+            .rows
+            .borrow()
+            .get(range)
+            .unwrap_or_default()
+            .iter()
+            .map(|r| r.path.clone())
+            .collect();
+        state.selection = paths;
+    }
+
+    fn sync_selection(&self) {
+        let state = self.state.borrow();
+        self.model.select(&state.selection);
+        let count = state.rows.borrow().len();
+        let kind = match (state.searching, count) {
+            (true, 1) => "result",
+            (true, _) => "results",
+            (false, 1) => "item",
+            (false, _) => "items",
+        };
+        let more = if state.searching && count == crate::db::SEARCH_LIMIT { "first " } else { "" };
+        let selected = match state.selection.len() {
+            0 => String::new(),
+            n => format!(", {n} selected"),
+        };
+        self.window.set_status(format!("{more}{count} {kind}{selected}").into());
+    }
+
+    /// The selected files in the order shown, and nothing if none are.
+    fn selected(&self) -> Vec<String> {
+        let state = self.state.borrow();
+        let rows = state.rows.borrow();
+        rows.iter().map(|r| &r.path).filter(|p| state.selection.contains(*p)).cloned().collect()
+    }
+
+    fn current(&self) -> Option<FileRow> {
+        let row = usize::try_from(self.window.get_current_row()).ok()?;
+        self.state.borrow().rows.borrow().get(row).cloned()
+    }
+
+    fn move_by(&self, rows: i32, columns: i32, extend: bool) {
+        let count = self.state.borrow().rows.borrow().len();
+        if count == 0 {
+            return;
+        }
+        let last_column = to_int(self.fields().len()) + 1;
+        let column = self.window.get_current_column().saturating_add(columns).clamp(0, last_column);
+        self.window.set_current_column(column);
+        let current = self.window.get_current_row();
+        let row = match current {
+            // Nothing is current yet: start at the top, or at the end.
+            -1 if rows != i32::MAX => 0,
+            row => row.saturating_add(rows).clamp(0, to_int(count) - 1),
+        };
+        let index = usize::try_from(row).unwrap_or(0);
+        if extend {
+            self.extend_to(index);
+            self.window.set_current_row(row);
+            self.sync_selection();
+            self.window.invoke_reveal_current();
+        } else if row != current {
+            self.select_only(index);
+        } else {
+            self.window.invoke_reveal_current();
+        }
+    }
+
+    /// Handle a key that the focused element did not want.
+    fn key(self: &Rc<Self>, text: &str, control: bool, shift: bool, alt: bool) -> bool {
+        let is = |key: Key| text == SharedString::from(key).as_str();
+        let window = &self.window;
+        if control {
+            match text.to_lowercase().as_str() {
+                "a" => {
+                    let all = {
+                        let state = self.state.borrow();
+                        state.rows.borrow().iter().map(|r| r.path.clone()).collect()
+                    };
+                    self.state.borrow_mut().selection = all;
+                    self.sync_selection();
+                }
+                "f" => window.invoke_focus_search(),
+                "l" => window.set_editing_path(true),
+                "r" => self.reload(),
+                "z" => self.undo(),
+                _ => return false,
+            }
+            return true;
+        }
+        if alt {
+            if is(Key::LeftArrow) || is(Key::UpArrow) {
+                self.go_up();
+                return true;
+            }
+            return false;
+        }
+        let page = window.get_rows_per_page();
+        if is(Key::UpArrow) {
+            self.move_by(-1, 0, shift);
+        } else if is(Key::DownArrow) {
+            self.move_by(1, 0, shift);
+        } else if is(Key::PageUp) {
+            self.move_by(-page, 0, shift);
+        } else if is(Key::PageDown) {
+            self.move_by(page, 0, shift);
+        } else if is(Key::Home) {
+            self.move_by(i32::MIN, 0, shift);
+        } else if is(Key::End) {
+            self.move_by(i32::MAX, 0, shift);
+        } else if is(Key::LeftArrow) {
+            self.move_by(0, -1, shift);
+        } else if is(Key::RightArrow) {
+            self.move_by(0, 1, shift);
+        } else if is(Key::Return) {
+            self.open_current();
+        } else if is(Key::Backspace) {
+            self.go_up();
+        } else if is(Key::Delete) {
+            self.ask_to_trash();
+        } else if is(Key::F2) {
+            self.begin_edit();
+        } else if is(Key::F5) {
+            self.reload();
+        } else if is(Key::F6) {
+            window.set_editing_path(true);
+        } else if is(Key::Escape) {
+            self.escape();
+        } else {
+            return false;
+        }
+        true
+    }
+
+    fn escape(self: &Rc<Self>) {
+        let window = &self.window;
+        if self.state.borrow().question.is_some() {
+            self.dismiss();
+        } else if !window.get_query().is_empty() {
+            self.end_search();
+        } else if !window.get_error().is_empty() {
+            window.set_error(SharedString::new());
+        } else {
+            window.set_show_column_form(false);
+            window.set_show_view_form(false);
+            self.state.borrow_mut().selection.clear();
+            self.sync_selection();
+        }
+        window.invoke_focus_grid();
+    }
+
+    fn reload(self: &Rc<Self>) {
+        let (searching, folder) = {
+            let state = self.state.borrow();
+            (state.searching, state.folder.clone())
+        };
+        if searching {
+            self.search();
+        } else {
+            let current = self.current().map(|r| r.path);
+            self.navigate(folder, current);
+        }
+    }
+
+    // ─── Opening and editing ────────────────────────────────────────────────
+
+    fn activate(self: &Rc<Self>, row: i32, column: i32) {
+        self.window.set_current_row(row);
+        self.window.set_current_column(column);
+        if column == 0 { self.open_current() } else { self.begin_edit() }
+    }
+
+    fn open_current(self: &Rc<Self>) {
+        let Some(row) = self.current() else { return };
+        if row.is_folder() {
+            self.navigate(row.path, None);
+        } else if let Err(e) = crate::fileops::open(Path::new(&row.path)) {
+            self.fail(e);
+        }
+    }
+
+    fn reveal(&self) {
+        if let Some(row) = self.current()
+            && let Err(e) = crate::fileops::reveal(Path::new(&row.path))
+        {
+            self.fail(e);
+        }
+    }
+
+    fn begin_rename(self: &Rc<Self>) {
+        self.window.set_current_column(1);
+        self.begin_edit();
+    }
+
+    /// Edit the current cell, or the name if that is an icon.
+    fn begin_edit(self: &Rc<Self>) {
+        let Some(row) = self.current() else { return };
+        if self.window.get_current_column() == 0 {
+            self.window.set_current_column(1);
+        }
+        let text = match self.current_field() {
+            Some(Field::Name) => row.filename,
+            Some(Field::Custom(i)) => row.values[i].clone().unwrap_or_default(),
+            _ => return,
+        };
+        self.window.invoke_reveal_current();
+        self.window.set_edit_text(text.into());
+        self.window.set_editing(true);
+    }
+
+    fn end_edit(self: &Rc<Self>) {
+        self.window.set_editing(false);
+        self.window.invoke_focus_grid();
+        if self.stale.get() {
+            self.refresh_soon();
+        }
+    }
+
+    /// Save the cell being edited and move on by so many rows and columns.
+    fn commit_edit(self: &Rc<Self>, rows: i32, columns: i32) {
+        if !self.window.get_editing() {
+            return;
+        }
+        let input = self.window.get_edit_text().to_string();
+        let (row, field) = (self.current(), self.current_field());
+        self.end_edit();
+        match (row, field) {
+            (Some(row), Some(Field::Name)) if input != row.filename => {
+                let engine = self.engine.clone();
+                let work = async move { engine.rename(&row.path, &input).await };
+                self.attempt(work, |this, new| {
+                    this.state.borrow_mut().selection = HashSet::from([new]);
+                    this.refresh_soon();
+                });
+                return;
+            }
+            (Some(row), Some(Field::Custom(i)))
+                if input.trim() != row.values[i].as_deref().unwrap_or_default() =>
+            {
+                let column = self.state.borrow().columns[i].clone();
+                if !self.save(vec![row.path], i, &column, input) {
+                    return;
+                }
+            }
+            _ => {}
+        }
+        if (rows, columns) != (0, 0) {
+            self.move_by(rows, columns, false);
+        }
+    }
+
+    /// Set column `i` of `paths`, in the grid straight away and in the files
+    /// as soon as possible. Returns whether the value was acceptable.
+    fn save(self: &Rc<Self>, paths: Vec<String>, i: usize, column: &Column, input: String) -> bool {
+        let value = match column.data_type.normalise(&input) {
+            Ok(value) => value,
+            Err(e) => {
+                self.fail(e);
+                return false;
+            }
+        };
+        let targets: HashSet<&str> = paths.iter().map(String::as_str).collect();
+        {
+            let state = self.state.borrow();
+            let mut rows = state.rows.borrow_mut();
+            for row in rows.iter_mut().filter(|r| targets.contains(r.path.as_str())) {
+                row.values[i].clone_from(&value);
+            }
+        }
+        self.model.refresh();
+        self.edits.set(self.edits.get() + 1);
+        let (engine, column) = (self.engine.clone(), column.spec.clone());
+        self.attempt(async move { engine.edit(paths, &column, &input).await }, |this, ()| {
+            this.refresh_soon();
+        });
+        true
+    }
+
+    fn undo(self: &Rc<Self>) {
+        let engine = self.engine.clone();
+        self.attempt(async move { engine.undo().await }, |this, files| {
+            this.window.set_activity(match files {
+                Some(1) => "Reverted 1 file".into(),
+                Some(n) => format!("Reverted {n} files").into(),
+                None => "Nothing to undo".into(),
+            });
+            this.refresh_soon();
+        });
+    }
+
+    // ─── Bulk edits and file operations ─────────────────────────────────────
+
+    fn ask(&self, question: Question) {
+        let files = |n: usize| if n == 1 { "1 file".to_owned() } else { format!("{n} files") };
+        let (text, action) = match &question {
+            Question::Trash(paths) if paths.len() == 1 => {
+                let name = crate::db::split_path(&paths[0]).1;
+                (format!("Move “{name}” to the trash?"), "Move to Trash")
+            }
+            Question::Trash(paths) => {
+                (format!("Move {} to the trash?", files(paths.len())), "Move to Trash")
+            }
+            Question::Fill { paths, column, value } => {
+                let n = files(paths.len());
+                let change = match value.as_str() {
+                    "" => format!("clear {}", column.label),
+                    value => format!("set {} to “{value}”", column.label),
+                };
+                (format!("Editing {n}: {change}?"), "Apply")
+            }
+        };
+        self.state.borrow_mut().question = Some(question);
+        self.window.set_question(text.into());
+        self.window.set_question_action(action.into());
+    }
+
+    fn dismiss(&self) {
+        self.state.borrow_mut().question = None;
+        self.window.set_question(SharedString::new());
+    }
+
+    fn confirm(self: &Rc<Self>) {
+        let question = self.state.borrow_mut().question.take();
+        self.dismiss();
+        self.window.invoke_focus_grid();
+        match question {
+            Some(Question::Trash(paths)) => {
+                let engine = self.engine.clone();
+                self.attempt(async move { engine.trash(&paths).await }, |this, ()| {
+                    this.refresh_soon();
+                });
+            }
+            Some(Question::Fill { paths, column, value }) => {
+                // The column may have moved since the question was asked.
+                let index = self.state.borrow().columns.iter().position(|c| c.id == column.id);
+                if let Some(i) = index {
+                    self.save(paths, i, &column, value);
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn ask_to_trash(&self) {
+        let paths = self.selected();
+        if !paths.is_empty() {
+            self.ask(Question::Trash(paths));
+        }
+    }
+
+    /// Repeat the value in row `from` in all rows up to and including `to`.
+    fn ask_to_fill(&self, from: i32, to: i32) {
+        let (Ok(from), Ok(to)) = (usize::try_from(from), usize::try_from(to)) else { return };
+        let paths = {
+            let state = self.state.borrow();
+            let rows = state.rows.borrow();
+            let range = from.min(to)..=from.max(to);
+            let range = rows.iter().enumerate().filter(|(i, _)| range.contains(i) && *i != from);
+            range.map(|(_, r)| r.path.clone()).collect()
+        };
+        self.ask_to_apply(from, paths);
+    }
+
+    fn ask_to_fill_selection(&self) {
+        let Some(current) = self.current() else { return };
+        let Ok(row) = usize::try_from(self.window.get_current_row()) else { return };
+        let others = self.selected().into_iter().filter(|p| *p != current.path).collect();
+        self.ask_to_apply(row, others);
+    }
+
+    fn ask_to_apply(&self, from: usize, paths: Vec<String>) {
+        let Some(Field::Custom(i)) = self.current_field() else {
+            self.fail("Choose a cell in a metadata column first".to_owned());
+            return;
+        };
+        if paths.is_empty() {
+            self.fail("Select the other files to apply this value to as well".to_owned());
+            return;
+        }
+        let (column, value) = {
+            let state = self.state.borrow();
+            let value = state.rows.borrow().get(from).and_then(|r| r.values[i].clone());
+            (state.columns[i].clone(), value.unwrap_or_default())
+        };
+        self.ask(Question::Fill { paths, column, value });
+    }
+
+    fn transfer(self: &Rc<Self>, copy: bool) {
+        let paths = self.selected();
+        if paths.is_empty() {
+            return;
+        }
+        let (engine, folder) = (self.engine.clone(), self.state.borrow().folder.clone());
+        let title = if copy { "Copy to" } else { "Move to" };
+        let work = async move {
+            let dialog = rfd::AsyncFileDialog::new().set_title(title).set_directory(folder);
+            let Some(target) = dialog.pick_folder().await else { return Ok(()) };
+            let target = target.path().to_str().context("That folder's name is not valid text")?;
+            if copy {
+                engine.copy_to(&paths, target).await
+            } else {
+                engine.move_to(&paths, target).await
+            }
+        };
+        self.attempt(work, |this, ()| this.refresh_soon());
+    }
+
+    // ─── Columns and views ──────────────────────────────────────────────────
+
+    /// What the columns right of the name show.
+    fn fields(&self) -> Vec<Field> {
+        let state = self.state.borrow();
+        let folder = state.searching.then_some(Field::Folder);
+        let custom = (0..state.columns.len()).map(Field::Custom);
+        folder
+            .into_iter()
+            .chain([Field::Kind, Field::Size, Field::Modified])
+            .chain(custom)
+            .collect()
+    }
+
+    fn field_at(&self, column: i32) -> Option<Field> {
+        match column {
+            1 => Some(Field::Name),
+            _ => self.fields().get(usize::try_from(column).ok()?.checked_sub(2)?).copied(),
+        }
+    }
+
+    fn current_field(&self) -> Option<Field> {
+        self.field_at(self.window.get_current_column())
+    }
+
+    fn width_of(&self, field: Field) -> f32 {
+        let state = self.state.borrow();
+        if let Field::Custom(i) = field {
+            return state.columns[i].width_px as f32;
+        }
+        let saved = state.widths.get(field.title()).and_then(serde_json::Value::as_f64);
+        saved.map_or(field.default_width(), |w| w as f32)
+    }
+
+    /// Show a different set of metadata columns. The rows have to follow.
+    fn set_columns(&self, columns: Vec<Column>) {
+        self.state.borrow_mut().columns = columns;
+        self.sync_columns();
+    }
+
+    fn sync_columns(&self) {
+        let fields = self.fields();
+        let state = self.state.borrow();
+        let direction = |field| match state.sort {
+            Some((f, descending)) if f == field => {
+                if descending {
+                    -1
+                } else {
+                    1
+                }
+            }
+            _ => 0,
+        };
+        let mut x = 0.0;
+        let columns: Vec<ColumnData> = fields
+            .iter()
+            .map(|&field| {
+                let width = self.width_of(field);
+                let (title, custom) = match field {
+                    Field::Custom(i) => (state.columns[i].label.as_str(), true),
+                    _ => (field.title(), false),
+                };
+                let data =
+                    ColumnData { title: title.into(), x, width, sort: direction(field), custom };
+                x += width;
+                data
+            })
+            .collect();
+        self.window.set_columns(ModelRc::new(VecModel::from(columns)));
+        self.window.set_columns_width(x);
+        self.window.set_name_width(self.width_of(Field::Name));
+        self.window.set_name_sort(direction(Field::Name));
+        self.model.set_layout(fields, state.columns.iter().map(|c| c.data_type).collect());
+    }
+
+    fn column_at(&self, x: f32) -> i32 {
+        let mut end = 0.0;
+        let fields = self.fields();
+        let index = fields.iter().position(|&f| {
+            end += self.width_of(f);
+            x < end
+        });
+        to_int(index.unwrap_or(fields.len().saturating_sub(1))) + 2
+    }
+
+    fn sort_by(&self, column: i32) {
+        let Some(field) = self.field_at(column) else { return };
+        {
+            let mut state = self.state.borrow_mut();
+            let descending = matches!(state.sort, Some((f, false)) if f == field);
+            state.sort = Some((field, descending));
+        }
+        self.sync_columns();
+        let rows = self.state.borrow().rows.borrow().clone();
+        self.show_rows(rows);
+    }
+
+    fn resize_column(self: &Rc<Self>, column: i32, width: f32) {
+        let Some(field) = self.field_at(column) else { return };
+        let width = width.round();
+        let custom = {
+            let mut state = self.state.borrow_mut();
+            if let Field::Custom(i) = field {
+                state.columns[i].spec.width_px = width as i64;
+                Some((state.columns[i].id, width as i64))
+            } else {
+                state.widths.insert(field.title().to_owned(), width.into());
+                None
+            }
+        };
+        self.update_widths();
+
+        // Dragging calls this for every pixel; save when it stops.
+        let weak = Rc::downgrade(self);
+        self.save_timer.start(TimerMode::SingleShot, SAVE_DELAY, move || {
+            let Some(this) = weak.upgrade() else { return };
+            let db = this.engine.db().clone();
+            let widths = serde_json::Value::from(this.state.borrow().widths.clone()).to_string();
+            let work = async move {
+                match custom {
+                    Some((id, width)) => db.set_column_width(id, width).await,
+                    None => db.set_setting(COLUMN_WIDTHS, &widths).await,
+                }
+            };
+            this.attempt(work, |_, ()| {});
+        });
+    }
+
+    /// Change widths within the existing model. Replacing the model would
+    /// destroy the handle being dragged.
+    fn update_widths(&self) {
+        use slint::Model;
+        let model = self.window.get_columns();
+        let mut x = 0.0;
+        for (i, field) in self.fields().into_iter().enumerate() {
+            let width = self.width_of(field);
+            if let Some(data) = model.row_data(i) {
+                model.set_row_data(i, ColumnData { x, width, ..data });
+            }
+            x += width;
+        }
+        self.window.set_columns_width(x);
+        self.window.set_name_width(self.width_of(Field::Name));
+    }
+
+    /// Switch the open folder to these columns and remember that.
+    fn use_columns(self: &Rc<Self>, columns: Vec<Column>) {
+        let ids: Vec<i64> = columns.iter().map(|c| c.id).collect();
+        let keep: Vec<Option<usize>> = {
+            let state = self.state.borrow();
+            columns.iter().map(|c| state.columns.iter().position(|old| old.id == c.id)).collect()
+        };
+        {
+            // Carry over the values of columns that stay; the refresh below
+            // fills in the rest.
+            let mut state = self.state.borrow_mut();
+            for row in state.rows.borrow_mut().iter_mut() {
+                row.values = keep.iter().map(|k| k.and_then(|i| row.values[i].clone())).collect();
+            }
+            if let Some((Field::Custom(i), descending)) = state.sort {
+                let moved = keep.iter().position(|k| *k == Some(i));
+                state.sort = moved.map(|i| (Field::Custom(i), descending));
+            }
+        }
+        self.set_columns(columns);
+        self.model.refresh();
+        let last = to_int(self.fields().len()) + 1;
+        self.window.set_current_column(self.window.get_current_column().min(last));
+
+        let (db, folder) = (self.engine.db().clone(), self.state.borrow().folder.clone());
+        self.attempt(async move { db.set_folder_columns(&folder, &ids).await }, |this, ()| {
+            this.refresh_soon();
+        });
+    }
+
+    fn apply_preset(self: &Rc<Self>, index: i32) {
+        let Some(preset) = usize::try_from(index).ok().and_then(|i| PRESETS.get(i)) else { return };
+        self.window.set_show_column_form(false);
+        self.window.invoke_focus_grid();
+        let (db, wanted) = (self.engine.db().clone(), preset.columns());
+        let work = async move {
+            // Leave columns that exist already the way the user has them.
+            let existing = db.columns().await?;
+            let same = |s: &ColumnSpec, c: &Column| c.namespace == s.namespace && c.key == s.key;
+            let specs: Vec<ColumnSpec> = wanted
+                .into_iter()
+                .map(|s| match existing.iter().find(|c| same(&s, c)) {
+                    Some(column) => column.spec.clone(),
+                    None => s,
+                })
+                .collect();
+            db.save_columns(&specs).await
+        };
+        self.attempt(work, |this, columns| this.use_columns(columns));
+    }
+
+    fn add_column(self: &Rc<Self>, label: &str, tag: &str, kind: &str, sidecar: bool) -> bool {
+        let spec = match ColumnSpec::from_tag(label, tag, DataType::parse(kind), sidecar) {
+            Ok(spec) => spec,
+            Err(e) => {
+                self.fail(e);
+                return false;
+            }
+        };
+        self.window.set_error(SharedString::new());
+        let db = self.engine.db().clone();
+        self.attempt(async move { db.save_columns(&[spec]).await }, |this, added| {
+            let mut columns = this.state.borrow().columns.clone();
+            for column in added {
+                match columns.iter_mut().find(|c| c.id == column.id) {
+                    Some(existing) => *existing = column,
+                    None => columns.push(column),
+                }
+            }
+            this.use_columns(columns);
+        });
+        true
+    }
+
+    fn move_column(self: &Rc<Self>, column: i32, by: i32) {
+        let Some(Field::Custom(from)) = self.field_at(column) else { return };
+        let mut columns = self.state.borrow().columns.clone();
+        let Some(to) = from.checked_add_signed(by as isize).filter(|i| *i < columns.len()) else {
+            return;
+        };
+        columns.swap(from, to);
+        self.use_columns(columns);
+    }
+
+    fn remove_column(self: &Rc<Self>, column: i32) {
+        let Some(Field::Custom(index)) = self.field_at(column) else { return };
+        let mut columns = self.state.borrow().columns.clone();
+        columns.remove(index);
+        self.use_columns(columns);
+    }
+
+    fn load_views(self: &Rc<Self>) {
+        let db = self.engine.db().clone();
+        self.attempt(async move { db.views().await }, |this, views| {
+            this.window.set_views(strings(views.iter().map(|v| v.name.as_str())));
+        });
+    }
+
+    fn apply_view(self: &Rc<Self>, name: String) {
+        let db = self.engine.db().clone();
+        let work = async move {
+            let (views, columns) = (db.views().await?, db.columns().await?);
+            let ids = views.into_iter().find(|v| v.name == name).map(|v| v.column_ids);
+            let ids = ids.unwrap_or_default();
+            let find = |id: i64| columns.iter().find(|c| c.id == id).cloned();
+            Ok::<_, anyhow::Error>(ids.into_iter().filter_map(find).collect())
+        };
+        self.attempt(work, |this, columns: Vec<Column>| this.use_columns(columns));
+    }
+
+    fn save_view(self: &Rc<Self>, name: &str) {
+        let name = name.trim().to_owned();
+        if name.is_empty() {
+            return;
+        }
+        self.window.set_show_view_form(false);
+        self.window.invoke_focus_grid();
+        let column_ids = self.state.borrow().columns.iter().map(|c| c.id).collect();
+        let (db, view) = (self.engine.db().clone(), View { name, column_ids });
+        self.attempt(async move { db.save_view(&view).await }, |this, ()| this.load_views());
+    }
+
+    fn delete_view(self: &Rc<Self>, name: String) {
+        let db = self.engine.db().clone();
+        self.attempt(async move { db.delete_view(&name).await }, |this, ()| this.load_views());
+    }
+}
+
+// ─── Helpers ────────────────────────────────────────────────────────────────
+
+fn to_int(n: usize) -> i32 {
+    i32::try_from(n).unwrap_or(i32::MAX)
+}
+
+fn strings<'a>(items: impl Iterator<Item = &'a str>) -> ModelRc<SharedString> {
+    ModelRc::new(VecModel::from(items.map(SharedString::from).collect::<Vec<_>>()))
+}
+
+/// Make a path typed by the user absolute, resolving `~`, `.` and `..`.
+fn resolve(input: &str, folder: &str) -> PathBuf {
+    let home = || dirs::home_dir().unwrap_or_else(|| "/".into());
+    let path = match input.strip_prefix('~') {
+        Some("") => home(),
+        Some(rest) if rest.starts_with('/') => home().join(rest.trim_start_matches('/')),
+        _ => Path::new(folder).join(input),
+    };
+    let path = std::path::absolute(&path).unwrap_or(path);
+    let mut clean = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::ParentDir => {
+                clean.pop();
+            }
+            part => clean.push(part),
+        }
+    }
+    clean
+}
+
+fn segments(folder: &str) -> Vec<Segment> {
+    let mut path = String::new();
+    let mut out = vec![Segment { label: "/".into(), path: "/".into() }];
+    for part in folder.split('/').filter(|p| !p.is_empty()) {
+        path.push('/');
+        path.push_str(part);
+        out.push(Segment { label: part.into(), path: path.as_str().into() });
+    }
+    out
+}
+
+/// Folders first, then by `sort`, with files lacking a value at the end
+/// whichever the direction. Without `sort` the order is left alone.
+fn sort_rows(rows: &mut [FileRow], sort: Option<(Field, bool)>, columns: &[Column]) {
+    let Some((field, descending)) = sort else { return };
+    let text = |s: &str| s.to_lowercase();
+    rows.sort_by_cached_key(|r| text(&r.filename));
+    let compare = |a: &FileRow, b: &FileRow| match field {
+        // Sorted above.
+        Field::Name => text(&a.filename).cmp(&text(&b.filename)),
+        Field::Folder => text(&a.path).cmp(&text(&b.path)),
+        Field::Kind => a.kind.cmp(&b.kind),
+        Field::Size => a.size_bytes.cmp(&b.size_bytes),
+        Field::Modified => a.mtime.cmp(&b.mtime),
+        Field::Custom(i) if i < columns.len() => {
+            let (Some(a), Some(b)) = (&a.values[i], &b.values[i]) else { return Ordering::Equal };
+            match (a.parse::<f64>(), b.parse::<f64>()) {
+                (Ok(a), Ok(b)) => a.total_cmp(&b),
+                (Ok(_), Err(_)) => Ordering::Less,
+                (Err(_), Ok(_)) => Ordering::Greater,
+                (Err(_), Err(_)) => text(a).cmp(&text(b)),
+            }
+        }
+        Field::Custom(_) => Ordering::Equal,
+    };
+    let lacks_value = |r: &FileRow| match field {
+        Field::Custom(i) => r.values.get(i).is_none_or(Option::is_none),
+        _ => false,
+    };
+    rows.sort_by(|a, b| {
+        (!a.is_folder(), lacks_value(a)).cmp(&(!b.is_folder(), lacks_value(b))).then_with(|| {
+            let order = compare(a, b);
+            if descending { order.reverse() } else { order }
+        })
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typed_paths_are_resolved() {
+        assert_eq!(resolve("/a/./b/../c/", "/x"), Path::new("/a/c"));
+        assert_eq!(resolve("sub", "/x"), Path::new("/x/sub"));
+        assert_eq!(resolve("../..", "/x"), Path::new("/"));
+        assert_eq!(resolve("~", "/x"), dirs::home_dir().unwrap());
+        assert_eq!(resolve("~/a", "/x"), dirs::home_dir().unwrap().join("a"));
+    }
+
+    #[test]
+    fn sorting_keeps_folders_first_and_missing_values_last() {
+        let row = |name: &str, kind, value: Option<&str>| FileRow {
+            path: format!("/{name}"),
+            filename: name.into(),
+            kind,
+            size_bytes: None,
+            mtime: 0,
+            values: vec![value.map(str::to_owned)],
+        };
+        let spec = ColumnSpec::from_tag("", "EXIF:ISO", DataType::Text, false).unwrap();
+        let columns = [Column { id: 1, spec }];
+        let mut rows = vec![
+            row("b", FileKind::Image, Some("100")),
+            row("none", FileKind::Image, None),
+            row("A", FileKind::Image, Some("20")),
+            row("z", FileKind::Folder, None),
+        ];
+        let mut order = |sort| {
+            sort_rows(&mut rows, Some(sort), &columns);
+            rows.iter().map(|r| r.filename.clone()).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(order((Field::Name, false)), "z A b none");
+        assert_eq!(order((Field::Name, true)), "z none b A");
+        assert_eq!(order((Field::Custom(0), false)), "z A b none");
+        assert_eq!(order((Field::Custom(0), true)), "z b A none");
+    }
+}

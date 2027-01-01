@@ -1,0 +1,46 @@
+[package]
+name = "nomen"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.95"
+description = "A native desktop file manager with metadata superpowers"
+
+[dependencies]
+anyhow = "1"
+dirs = "7"
+# In-process, pure-Rust port of ExifTool. GPL-3.0-or-later: see README.
+exiftool-rs = { version = "1.4", default-features = false, features = ["extra-writers"] }
+jiff = "1"
+notify = "9"
+open = "5.4"
+rfd = "0.18"
+serde_json = "1"
+slint = { version = "1.19", default-features = false, features = [
+    "std",
+    "compat-1-18",
+    "backend-winit",
+    "renderer-femtovg",
+    "renderer-software",
+    "accessibility",
+] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+trash = "5.4"
+# Pinned exactly: concurrent full-text-index writes under MVCC landed in the
+# 0.9 pre-releases, and the on-disk FTS format may still change between them.
+turso = { version = "=0.9.0-pre.13", features = ["fts"] }
+xattr = "1.7"
+
+[build-dependencies]
+slint-build = "1.19"
+
+[dev-dependencies]
+i-slint-backend-testing = "=1.19.1" # not semver: keep equal to `slint`
+tempfile = "3"
+
+# The metadata engine and the database are too slow to use unoptimised.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+strip = "symbols"

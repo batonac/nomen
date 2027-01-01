@@ -1,6 +1,8 @@
 # Nomen — Research & Decision Log
 
-**Version**: 1.0 | **Date**: 2026-03-31
+**Version**: 2.0 | **Date**: 2027-01-01
+
+R1–R3 and R5 are superseded by R8–R11 and kept for their reasoning.
 
 * * *
 
@@ -117,3 +119,38 @@ The vision Nomen pursues was previously attempted by:
 -   **ExifToolGUI (FrankBijnen)**: Windows-only. Not a file manager.
 
 **Nomen's differentiation**: General-purpose (not photo-only), standards-based (not proprietary), spreadsheet UI (not properties panel), modern stack.
+
+* * *
+
+## R8 — UI: Slint (supersedes R1 and R2)
+
+The goal became a fully native renderer with no second language. Slint compiles its UI files to Rust, draws with OpenGL or in software, provides a virtualised `ListView`, menus and accessibility, and can be driven without a display for tests. The cost is that Glide's grid features (frozen column, fill handle, cell editor, range selection) had to be written, about 400 lines in `ui/grid.slint`.
+
+Licence: GPL-3.0, royalty-free or commercial.
+
+## R9 — Metadata: exiftool-rs (supersedes R3)
+
+A Rust port of ExifTool with the same tag names, which also writes. It removes the Perl runtime, the daemon and its protocol. Checked against ExifTool 13.52 with JPEG, PDF and MP3 files: values written by one are read by the other.
+
+-   It replaces files without keeping their extended attributes, so Nomen does the replacing
+-   It skips tags that a format cannot hold without reporting it, so Nomen reads every file back before committing to it
+-   It is GPL-3.0-or-later, which then applies to distributed binaries of Nomen
+
+## R10 — Database: Turso with MVCC and FTS (extends R4)
+
+-   Pinned to `0.9.0-pre.13`. The stable 0.8.4 does not compile with the `fts` feature on current Rust.
+-   Four tasks writing 2,500 indexed rows each at the same time: no lost rows and no retries
+-   The `ngram` tokenizer finds parts of words; `default` and `simple` only whole ones. Terms shorter than two characters cannot be searched for.
+-   Special characters in a query are syntax, so terms are quoted
+-   SQLite itself cannot open a database in MVCC mode
+
+## R11 — Smaller libraries (supersedes R5)
+
+| Need | Crate |
+| --- | --- |
+| Extended attributes | `xattr` |
+| Watching folders | `notify` |
+| Trash | `trash` |
+| Folder picker | `rfd` |
+| Opening files | `open` |
+| Local time | `jiff` |

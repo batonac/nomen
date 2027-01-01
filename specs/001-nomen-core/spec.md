@@ -104,7 +104,7 @@ Modern hardware, modern embedded databases, and modern metadata tooling make thi
 **Acceptance Criteria**:
 - GIVEN one or more cells are selected in the same column, WHEN I drag the lower-right handle of the selection downward, THEN the value from the topmost selected cell is applied to all rows dragged over
 - GIVEN a bulk edit is about to be applied, THEN an indicator shows "Editing N files" before confirmation
-- GIVEN a bulk edit is committed, THEN all affected files have their metadata updated via a single batched ExifTool write operation
+- GIVEN a bulk edit is committed, THEN all affected files have their metadata updated via a single batched write operation
 - GIVEN a bulk edit has been committed, WHEN I press Cmd+Z / Ctrl+Z, THEN all affected files have their previous metadata value restored
 
 ---
@@ -130,7 +130,7 @@ Modern hardware, modern embedded databases, and modern metadata tooling make thi
 **so that** I am never waiting for the grid to populate.
 
 **Acceptance Criteria**:
-- GIVEN I navigate to a folder that has not been indexed, THEN system metadata (filename, size, date modified, kind) appears immediately; extended metadata columns populate progressively as ExifTool processes files
+- GIVEN I navigate to a folder that has not been indexed, THEN system metadata (filename, size, date modified, kind) appears immediately; extended metadata columns populate progressively as files are read
 - GIVEN a folder has been indexed previously, WHEN I navigate to it, THEN all metadata appears immediately from the local index
 - GIVEN files in an indexed folder have changed on disk, THEN the index is updated in the background and the grid refreshes without user action
 - GIVEN indexing is in progress, THEN a subtle progress indicator is visible but does not block interaction
@@ -169,18 +169,18 @@ Modern hardware, modern embedded databases, and modern metadata tooling make thi
 ### Performance
 - Grid renders folder with 10,000 files in under 500ms from indexed data
 - Cell edits commit to the local index in under 16ms (one frame)
-- ExifTool write-back completes within 2 seconds for single-file edits
+- Write-back completes within 2 seconds for single-file edits
 - Bulk write-back for 100 files completes within 10 seconds
 - Application cold-start to interactive in under 1 second
 
 ### Reliability
 - No metadata is silently lost; all write failures surface to the user
-- ExifTool daemon crash is detected and restarted automatically
+- Edits interrupted by a crash are completed at the next start
 - Index corruption triggers a rebuild, never a crash
 
 ### Portability
 - macOS (primary target, v1.0)
-- Linux (v1.0, with bundled WebView)
+- Linux (v1.0)
 - Windows (v1.1)
 
 ### Accessibility
