@@ -6,12 +6,15 @@
 //! does. All functions here block.
 
 pub mod documents;
+mod epub;
 mod id3;
 pub mod matroska;
 pub mod mp4;
 mod music;
 mod pages;
+pub mod svg;
 pub mod wav;
+mod xml;
 
 use std::collections::HashSet;
 use std::fs;
@@ -59,7 +62,7 @@ impl Metadata {
             match documents::read(path) {
                 Some(properties) => {
                     tags.extend(properties);
-                    tags.extend(found.into_iter().filter_map(other_property));
+                    tags.extend(found.into_iter().filter_map(|t| other_property(t, path)));
                 }
                 None => tags.extend(found),
             }
@@ -92,6 +95,11 @@ impl Metadata {
             // ExifTool doesn't tell apart what they are about.
             tags.retain(|t| t.namespace != matroska::NAMESPACE || !matroska::is_key(&t.key));
             tags.extend(known);
+        } else if svg::is_svg(path)
+            && let Some(known) = svg::read(path)
+        {
+            tags.retain(|t| t.namespace != "XMP" || !(svg::is_key(&t.key) || svg::is_twin(&t.key)));
+            tags.extend(known);
         }
         Ok(tags)
     }
@@ -113,6 +121,10 @@ impl Metadata {
             let possible =
                 |w: &TagWrite| w.namespace == matroska::NAMESPACE && matroska::is_key(&w.key);
             return self.write_to_copy(path, writes, possible, matroska::write);
+        }
+        if svg::is_svg(path) {
+            let possible = |w: &TagWrite| w.namespace == "XMP" && svg::is_key(&w.key);
+            return self.write_to_copy(path, writes, possible, svg::write);
         }
         if wav::is_wav(path) {
             let possible = |w: &TagWrite| w.namespace == "ID3" && wav::is_key(&w.key);
@@ -259,7 +271,7 @@ fn no_room(write: &TagWrite) -> String {
 }
 
 fn write_document(path: &Path, writes: &[TagWrite]) -> Vec<Result<(), String>> {
-    let possible = |w: &TagWrite| w.namespace == "XMP" && documents::KEYS.contains(&w.key.as_str());
+    let possible = |w: &TagWrite| w.namespace == "XMP" && documents::has_room(path, &w.key);
     let all: Vec<TagWrite> = writes.iter().filter(|w| possible(w)).cloned().collect();
     let outcome = if all.is_empty() { Ok(()) } else { rewrite_document(path, &all) };
     let result = |w: &TagWrite| if possible(w) { outcome.clone() } else { Err(no_room(w)) };
@@ -302,12 +314,13 @@ fn lock_file(path: &Path) -> Option<PathBuf> {
 
 /// A tag of an office document that isn't one of its [`documents::KEYS`],
 /// under a name that can't be confused with them.
-fn other_property(mut tag: Tag) -> Option<Tag> {
+fn other_property(mut tag: Tag, path: &Path) -> Option<Tag> {
     if !matches!(tag.namespace.as_str(), "XMP" | "XML") {
         return Some(tag);
     }
     match tag.key.as_str() {
         "Title" | "Description" | "Initial-creator" | "Keyword" | "Keywords" => return None,
+        "Creator" | "Subject" if documents::is_book(path) => return None,
         // In OpenDocument; the other format has the author here.
         "Creator" => tag.key = "LastSavedBy".into(),
         "Subject" => tag.key = "Topic".into(),
