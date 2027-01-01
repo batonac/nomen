@@ -1,5 +1,5 @@
-//! Keywords and ratings in the ID3 tags of MP3 and AIFF files, which ExifTool
-//! can't write. Everything else in a tag is copied byte for byte.
+//! What ExifTool can't write to ID3 tags: keywords and ratings, and anything in
+//! the tags of WAV files. The rest of a tag is copied byte for byte.
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -12,6 +12,15 @@ use crate::model::TagWrite;
 const RATED_BY: &[u8] = b"Windows Media Player 9 Series";
 /// What Windows writes for one to five stars.
 const STARS: [u8; 5] = [1, 64, 128, 196, 255];
+/// Keys that are plain texts, and their names in version 2.2, 2.3 and 2.4.
+const TEXTS: [(&str, [&[u8; 4]; 3]); 6] = [
+    ("Title", [b"TT2\0", b"TIT2", b"TIT2"]),
+    ("Artist", [b"TP1\0", b"TPE1", b"TPE1"]),
+    ("Album", [b"TAL\0", b"TALB", b"TALB"]),
+    ("Genre", [b"TCO\0", b"TCON", b"TCON"]),
+    ("Track", [b"TRK\0", b"TRCK", b"TRCK"]),
+    ("Year", [b"TYE\0", b"TYER", b"TDRC"]),
+];
 /// Room for later changes.
 const PADDING: usize = 1024;
 /// Sizes in a tag have 28 bits.
@@ -102,7 +111,7 @@ fn damaged() -> String {
 }
 
 /// The new version of a tag, which is empty if the file has none.
-fn edit(tag: &[u8], writes: &[&TagWrite]) -> Result<Vec<u8>, String> {
+pub fn edit(tag: &[u8], writes: &[&TagWrite]) -> Result<Vec<u8>, String> {
     // Version 2.3 is the one that everything can read.
     let (version, revision, flags) =
         if tag.is_empty() { (3, 0, 0) } else { (tag[3], tag[4], tag[5]) };
@@ -130,12 +139,18 @@ fn edit(tag: &[u8], writes: &[&TagWrite]) -> Result<Vec<u8>, String> {
 
     let rating = writes.iter().find(|w| w.key == "Rating").map(|w| stars(w)).transpose()?;
     let keywords = writes.iter().find(|w| w.key == "Keywords").map(|w| w.value.as_deref());
+    let names_of = |w: &TagWrite| TEXTS.iter().find(|(key, _)| *key == w.key).map(|(_, n)| n);
+    let replaced = |name: &[u8]| {
+        // Some tags have a name from another version.
+        writes.iter().filter_map(|w| names_of(w)).flatten().any(|n| n.starts_with(name))
+    };
     let mut new = Vec::with_capacity(frames.len() + PADDING);
     let mut rated = false;
     while let Some(frame) = Frame::next(frames, version)? {
         frames = &frames[frame.raw.len()..];
         let content = frame.content(version, unsynchronised);
         match (frame.name, rating, keywords) {
+            (name, _, _) if replaced(name) => {}
             (b"POPM" | b"POP", Some(rating), _) => {
                 // By whom, a zero, the rating and how often it was played.
                 let Some(mut content) = content else { return Err(damaged()) };
@@ -161,8 +176,14 @@ fn edit(tag: &[u8], writes: &[&TagWrite]) -> Result<Vec<u8>, String> {
     if let Some(rating) = rating.filter(|r| *r > 0 && !rated) {
         add(&mut new, version, *b"POPM", &[RATED_BY, &[0, rating, 0, 0, 0, 0]].concat())?;
     }
+    for write in writes {
+        if let (Some(names), Some(value)) = (names_of(write), &write.value) {
+            let name = *names[usize::from(version) - 2];
+            add(&mut new, version, name, &text(None, value, version))?;
+        }
+    }
     if let Some(Some(keywords)) = keywords {
-        add(&mut new, version, *b"TXXX", &text(KEYWORDS, keywords, version))?;
+        add(&mut new, version, *b"TXXX", &text(Some(KEYWORDS), keywords, version))?;
     }
     if new.is_empty() {
         return Ok(new);
@@ -260,19 +281,29 @@ fn add(frames: &mut Vec<u8>, version: u8, name: [u8; 4], content: &[u8]) -> Resu
     Ok(())
 }
 
-/// A text with a description.
-fn text(description: &str, value: &str, version: u8) -> Vec<u8> {
+/// A text, which can have a description.
+fn text(description: Option<&str>, value: &str, version: u8) -> Vec<u8> {
     let utf_16 = |s: &str| {
         let units = std::iter::once(0xfeff).chain(s.encode_utf16());
         units.flat_map(u16::to_le_bytes).collect::<Vec<u8>>()
     };
-    if value.is_ascii() {
-        [&[0], description.as_bytes(), &[0], value.as_bytes()].concat()
-    } else if version == 4 {
-        [&[3], description.as_bytes(), &[0], value.as_bytes()].concat()
-    } else {
-        [&[1], &utf_16(description)[..], &[0, 0], &utf_16(value)].concat()
+    let (encoding, mut text) = match version {
+        _ if value.is_ascii() => (0, Vec::new()),
+        4 => (3, Vec::new()),
+        _ => (1, Vec::new()),
+    };
+    if let Some(description) = description {
+        if encoding == 1 {
+            text.extend(utf_16(description));
+            text.push(0);
+        } else {
+            text.extend_from_slice(description.as_bytes());
+        }
+        text.push(0);
     }
+    text.extend(if encoding == 1 { utf_16(value) } else { value.as_bytes().to_vec() });
+    text.insert(0, encoding);
+    text
 }
 
 /// Whether a text has the description "keywords", however encoded.
@@ -361,7 +392,7 @@ mod tests {
             ));
             assert!(contains(
                 &new,
-                &frame(version, *b"TXXX", &text(KEYWORDS, "sea, sün", version))
+                &frame(version, *b"TXXX", &text(Some(KEYWORDS), "sea, sün", version))
             ));
             assert!(!contains(&new, b"K\0e\0y\0w"), "the old keywords are still there");
 
