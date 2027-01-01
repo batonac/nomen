@@ -4,6 +4,8 @@ version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
 description = "A native desktop file manager with metadata superpowers"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/batonac/nomen"
 
 [dependencies]
 anyhow = "1"

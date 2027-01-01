@@ -38,6 +38,8 @@ const SAVE_DELAY: Duration = Duration::from_millis(500);
 /// Show the window and run until it is closed.
 pub fn run(engine: Engine, events: UnboundedReceiver<Event>, folder: Option<String>) -> Result<()> {
     let window = AppWindow::new().context("Cannot create the window")?;
+    // Lets desktops match the window to assets/nomen.desktop and its icon.
+    slint::set_xdg_app_id("nomen").context("Cannot set the application ID")?;
     let _controller = Controller::start(window.clone_strong(), engine, events, folder);
     window.run().context("The user interface failed")
 }

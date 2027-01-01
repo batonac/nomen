@@ -35,8 +35,61 @@
           libxrandr
           libxcb
         ];
+
+        rustPlatform = pkgs.makeRustPlatform {
+          cargo = pkgs.rust-bin.stable.latest.minimal;
+          rustc = pkgs.rust-bin.stable.latest.minimal;
+        };
+        manifest = (lib.importTOML ./Cargo.toml).package;
+
+        nomen = rustPlatform.buildRustPackage {
+          pname = manifest.name;
+          inherit (manifest) version;
+
+          src = lib.fileset.toSource {
+            root = ./.;
+            fileset = lib.fileset.unions [
+              ./Cargo.toml
+              ./Cargo.lock
+              ./build.rs
+              ./assets
+              ./src
+              ./ui
+            ];
+          };
+          cargoLock.lockFile = ./Cargo.lock;
+
+          nativeBuildInputs = [ pkgs.pkg-config ];
+          # nixpkgs makes zstd-sys use the system's zstd.
+          buildInputs = [ pkgs.zstd ] ++ lib.optionals pkgs.stdenv.isLinux [ pkgs.fontconfig ];
+
+          # CI runs the tests. Some need extended attributes, which the
+          # build sandbox may not have.
+          doCheck = false;
+
+          postInstall = lib.optionalString pkgs.stdenv.isLinux ''
+            install -Dm644 assets/nomen.desktop -t $out/share/applications
+            install -Dm644 ui/icons/nomen.png -t $out/share/icons/hicolor/128x128/apps
+          '';
+
+          # Not LD_LIBRARY_PATH, which the programs that Nomen opens files
+          # with would inherit.
+          postFixup = lib.optionalString pkgs.stdenv.isLinux ''
+            patchelf --add-rpath ${lib.makeLibraryPath runtimeLibs} $out/bin/nomen
+          '';
+
+          meta = {
+            inherit (manifest) description;
+            homepage = manifest.repository;
+            license = lib.licenses.gpl3Plus;
+            mainProgram = "nomen";
+            platforms = lib.platforms.unix;
+          };
+        };
       in
       {
+        packages.default = nomen;
+
         devShells.default = pkgs.mkShell {
           packages = with pkgs; [
             rustToolchain

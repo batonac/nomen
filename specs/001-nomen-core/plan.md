@@ -60,4 +60,4 @@ ui/*.slint ── src/ui.rs (controller, UI thread)
 -   Column sets apply to one folder and cannot be extended to its subfolders
 -   *Show in File Manager* opens the folder but does not select the file
 -   Undo covers edits made since the program started
--   No packages or desktop entry
+-   Packaged for Nix only
