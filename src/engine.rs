@@ -15,7 +15,7 @@ use crate::db::Db;
 use crate::fileops;
 use crate::index::watcher::FolderWatch;
 use crate::index::{index_folder, scan, stat, writer};
-use crate::metadata::{Metadata, sidecar_path};
+use crate::metadata::Metadata;
 use crate::model::*;
 use crate::preview::{self, Picture, Previews, Size};
 
@@ -177,16 +177,11 @@ impl Engine {
         self.inner.expanded.lock().unwrap().remove(folder);
     }
 
-    /// What the index knows about each of `paths`, and whether it has a
-    /// sidecar file.
-    pub async fn tags(&self, paths: &[String]) -> Result<Vec<(Vec<Tag>, bool)>> {
-        let sidecars: Vec<PathBuf> = paths.iter().map(|p| sidecar_path(Path::new(p))).collect();
-        let sidecars =
-            spawn_blocking(move || sidecars.iter().map(|p| p.is_file()).collect::<Vec<_>>())
-                .await?;
+    /// What the index knows about each of `paths`.
+    pub async fn tags(&self, paths: &[String]) -> Result<Vec<Vec<Tag>>> {
         let mut tags = Vec::with_capacity(paths.len());
-        for (path, sidecar) in paths.iter().zip(sidecars) {
-            tags.push((self.db().tags(path).await?, sidecar));
+        for path in paths {
+            tags.push(self.db().tags(path).await?);
         }
         Ok(tags)
     }

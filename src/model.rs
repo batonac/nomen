@@ -163,9 +163,7 @@ pub enum WriteDest {
     /// Into the file itself.
     #[default]
     Embedded,
-    /// Into `<file>.xmp` next to it.
-    Sidecar,
-    /// Into a `user.nomen.*` extended attribute.
+    /// Into a `user.nomen.*` extended attribute, which any file can have.
     Xattr,
 }
 
@@ -173,14 +171,12 @@ impl WriteDest {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Embedded => "embedded_xmp",
-            Self::Sidecar => "xmp_sidecar",
             Self::Xattr => "xattr",
         }
     }
 
     pub fn parse(s: &str) -> Self {
         match s {
-            "xmp_sidecar" => Self::Sidecar,
             "xattr" => Self::Xattr,
             _ => Self::Embedded,
         }
@@ -204,12 +200,7 @@ pub struct ColumnSpec {
 impl ColumnSpec {
     /// Build a column from a `Namespace:Key` tag name, checking that its
     /// values can be written where asked.
-    pub fn from_tag(
-        label: &str,
-        tag: &str,
-        data_type: DataType,
-        sidecar: bool,
-    ) -> Result<Self, String> {
+    pub fn from_tag(label: &str, tag: &str, data_type: DataType) -> Result<Self, String> {
         let (namespace, key) = tag
             .trim()
             .split_once(':')
@@ -221,12 +212,7 @@ impl ColumnSpec {
             return Err("Tag names may only contain letters, digits, “-”, “_” and “.”".to_owned());
         }
         let is_user = namespace.eq_ignore_ascii_case(USER_NAMESPACE);
-        let write_dest = match (is_user, sidecar) {
-            (true, _) => WriteDest::Xattr,
-            (false, true) if namespace.eq_ignore_ascii_case("XMP") => WriteDest::Sidecar,
-            (false, true) => return Err("Only XMP tags can be written to a sidecar".to_owned()),
-            (false, false) => WriteDest::Embedded,
-        };
+        let write_dest = if is_user { WriteDest::Xattr } else { WriteDest::Embedded };
         let label = label.trim();
         Ok(Self {
             label: if label.is_empty() { key } else { label }.to_owned(),
@@ -347,13 +333,11 @@ mod tests {
 
     #[test]
     fn columns_are_parsed_from_tag_names() {
-        let col = |tag, sidecar| ColumnSpec::from_tag("", tag, DataType::Text, sidecar);
-        assert_eq!(col("XMP:Title", false).unwrap().label, "Title");
-        assert_eq!(col("XMP:Title", true).unwrap().write_dest, WriteDest::Sidecar);
-        assert_eq!(col("User:project", false).unwrap().write_dest, WriteDest::Xattr);
-        assert!(col("EXIF:Make", true).is_err());
-        assert!(col("Title", false).is_err());
-        assert!(col("XMP:", false).is_err());
-        assert!(col("XMP:Title=x", false).is_err());
+        let col = |tag| ColumnSpec::from_tag("", tag, DataType::Text);
+        assert_eq!(col("XMP:Title").unwrap().label, "Title");
+        assert_eq!(col("User:project").unwrap().write_dest, WriteDest::Xattr);
+        assert!(col("Title").is_err());
+        assert!(col("XMP:").is_err());
+        assert!(col("XMP:Title=x").is_err());
     }
 }

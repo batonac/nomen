@@ -18,7 +18,7 @@ Nomen must feel as fast as Finder, as navigable as Dolphin, and as editable as a
 
 ### II.1 — Standards Fidelity
 
-Nomen reads and writes industry-standard embedded metadata: EXIF, IPTC, XMP, ID3, and OS extended attributes (xattr/EA). It never invents a proprietary metadata layer as the primary store. User-defined metadata is written to embedded XMP by default (or XMP sidecar files), with xattr as a secondary option. Metadata travels with files because it lives in files.
+Nomen reads and writes industry-standard embedded metadata: EXIF, IPTC, XMP, ID3, and OS extended attributes (xattr/EA). It never invents a proprietary metadata layer as the primary store. User-defined metadata is written into the file itself, with xattr as the last resort where a format has no room for it. Nomen never creates sidecar files. Metadata travels with files because it lives in files.
 
 ### II.2 — Speed is a Feature
 

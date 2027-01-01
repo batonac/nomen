@@ -305,8 +305,8 @@ impl Controller {
 
         on!(on_search_edited, |this| this.search_soon());
         on!(on_apply_preset, |this, index| this.apply_preset(index));
-        on!(on_add_column, |this, label, tag, data_type, sidecar| {
-            this.add_column(&label, &tag, &data_type, sidecar)
+        on!(on_add_column, |this, label, tag, data_type| {
+            this.add_column(&label, &tag, &data_type)
         });
         on!(on_apply_view, |this, name| this.apply_view(name.into()));
         on!(on_save_view, |this, name| this.save_view(&name));
@@ -1437,8 +1437,8 @@ impl Controller {
         self.attempt(work, |this, columns| this.use_columns(columns));
     }
 
-    fn add_column(self: &Rc<Self>, label: &str, tag: &str, kind: &str, sidecar: bool) -> bool {
-        let spec = match ColumnSpec::from_tag(label, tag, DataType::parse(kind), sidecar) {
+    fn add_column(self: &Rc<Self>, label: &str, tag: &str, kind: &str) -> bool {
+        let spec = match ColumnSpec::from_tag(label, tag, DataType::parse(kind)) {
             Ok(spec) => spec,
             Err(e) => {
                 self.fail(e);
@@ -1675,7 +1675,7 @@ mod tests {
             mtime: 0,
             values: vec![value.map(str::to_owned)],
         };
-        let spec = ColumnSpec::from_tag("", "EXIF:ISO", DataType::Text, false).unwrap();
+        let spec = ColumnSpec::from_tag("", "EXIF:ISO", DataType::Text).unwrap();
         let columns = [Column { id: 1, spec }];
         let mut rows = vec![
             row("b", FileKind::Image, Some("100")),

@@ -17,7 +17,7 @@ pub struct Written {
 }
 
 /// Held while files are written to or moved, never both at once: a file that
-/// moved halfway through would leave its sidecar behind. Counts the moves.
+/// moved halfway through would be left behind in its old place. Counts the moves.
 pub type Moves = tokio::sync::Mutex<u64>;
 
 /// Write everything in the queue, one file at a time, reporting on each.

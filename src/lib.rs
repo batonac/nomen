@@ -3,7 +3,7 @@
 //! Layering, from the bottom up:
 //!
 //! * [`db`]: the local index, a Turso database in MVCC mode with full-text search
-//! * [`metadata`]: reading and writing embedded tags, XMP sidecars and xattrs
+//! * [`metadata`]: reading and writing embedded tags and xattrs
 //! * [`index`]: keeps the index in step with the filesystem, and files with edits
 //! * [`thumbnailer`]: pictures of files made by the system
 //! * [`places`]: the system's standard folders, pinned folders and drives

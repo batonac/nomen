@@ -98,7 +98,7 @@ async fn sidebar_scenario(window: &AppWindow, files: &Path) {
     assert!(info.invoke_commit(title));
     assert_eq!(value(window, "Title"), "");
 
-    // Two kinds of files at once, one of which has to use a sidecar.
+    // Two kinds of files at once, one of which has no room for tags.
     click(window, "photo.jpg");
     let other = row_of(window, "plain.txt");
     window.invoke_row_pressed(other, 1, true, false, false);
@@ -115,12 +115,12 @@ async fn sidebar_scenario(window: &AppWindow, files: &Path) {
         chips.iter().map(|c| c.text.to_string()).collect::<Vec<_>>()
     };
     assert_eq!(chips(window), ["sea", "sun"], "shown at once");
-    let sidecar = files.join("plain.txt.xmp");
+    let attribute = || xattr::get(files.join("plain.txt"), "user.nomen.subject").unwrap();
     until("both are written", || {
-        contains(&files.join("photo.jpg"), "sun") && sidecar.exists() && contains(&sidecar, "sun")
+        contains(&files.join("photo.jpg"), "sun") && attribute().as_deref() == Some(b"sea, sun")
     })
     .await;
-    assert!(!names(window).contains(&"plain.txt.xmp".to_owned()), "sidecars are not listed");
+    assert!(!files.join("plain.txt.xmp").exists());
 
     // One undo takes back both.
     press_control(window, "z");
@@ -307,8 +307,8 @@ async fn scenario(window: AppWindow, files: &Path) {
     assert_eq!(window.get_mode(), ViewMode::Spreadsheet);
 
     // Add a column, edit a cell in it, and find the value in the file.
-    assert!(!window.invoke_add_column("X".into(), "nonsense".into(), "text".into(), false));
-    assert!(window.invoke_add_column("Title".into(), "XMP:Title".into(), "text".into(), false));
+    assert!(!window.invoke_add_column("X".into(), "nonsense".into(), "text".into()));
+    assert!(window.invoke_add_column("Title".into(), "XMP:Title".into(), "text".into()));
     until("the column is shown", || window.get_columns().row_count() == 4).await;
     window.invoke_row_pressed(3, 5, false, false, false);
     press(&window, Key::F2);
