@@ -31,10 +31,12 @@ jiff = "1"
 md-5 = "0.11"
 notify = "9"
 open = "5.4"
+percent-encoding = "2.3"
 png = "0.18"
 # The version that Slint uses.
 resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 rfd = "0.18"
+roxmltree = "0.21"
 serde_json = "1"
 slint = { version = "1.19", default-features = false, features = [
     "std",
@@ -50,7 +52,26 @@ trash = "5.4"
 # Pinned exactly: concurrent full-text-index writes under MVCC landed in the
 # 0.9 pre-releases, and the on-disk FTS format may still change between them.
 turso = { version = "=0.9.0-pre.13", features = ["fts"] }
+
+[target.'cfg(unix)'.dependencies]
 xattr = "1.7"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# For noticing mounts.
+tokio = { version = "1", features = ["net"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+
+# The version that Slint uses.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Storage_EnhancedStorage",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+] }
 
 [build-dependencies]
 slint-build = "1.19"

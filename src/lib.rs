@@ -5,6 +5,7 @@
 //! * [`db`]: the local index, a Turso database in MVCC mode with full-text search
 //! * [`metadata`]: reading and writing embedded tags, XMP sidecars and xattrs
 //! * [`index`]: keeps the index in step with the filesystem, and files with edits
+//! * [`places`]: the system's standard folders, pinned folders and drives
 //! * [`engine`]: the async API the UI talks to
 //! * [`ui`]: the Slint front end
 
@@ -15,6 +16,7 @@ pub mod fileops;
 pub mod index;
 pub mod metadata;
 pub mod model;
+pub mod places;
 pub mod presets;
 pub mod preview;
 pub mod ui;

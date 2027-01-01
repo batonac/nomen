@@ -4,9 +4,10 @@ import { Breadcrumb, Segment } from "breadcrumb.slint";
 import { ColumnData, Grid } from "grid.slint";
 import { RowData, ViewMode } from "files.slint";
 import { ColumnView, GalleryView, IconView, PaneData, PaneRow, QuickLook } from "views.slint";
+import { PlaceData, PlaceList, Places } from "places.slint";
 import { ChipData, DetailData, FieldData, Info, Sidebar } from "sidebar.slint";
 
-export { ChipData, ColumnData, DetailData, FieldData, Info, PaneData, PaneRow, Palette, RowData, Segment, SystemColors, Theme, ViewMode }
+export { ChipData, ColumnData, DetailData, FieldData, Info, PaneData, PaneRow, Palette, PlaceData, PlaceList, RowData, Segment, SystemColors, Theme, ViewMode }
 
 // A name for each mode, its icon and its shortcut, which is its place here.
 struct Mode {
@@ -103,6 +104,15 @@ export component AppWindow inherits Window {
     in property <length> sidebar-width: 300px;
     callback toggle-sidebar();
     callback resize-sidebar(width: length);
+
+    // ─── Places ───
+    in property <bool> places-open: true;
+    in property <length> places-width: 200px;
+    // Whether the desktop lets us change its pins.
+    in property <bool> can-pin;
+    callback toggle-places();
+    callback resize-places(width: length);
+    callback menu-pin();
 
     // ─── Search ───
     in-out property <string> query <=> search.text;
@@ -225,6 +235,12 @@ export component AppWindow inherits Window {
             width: root.width;
             height: root.height;
             Bar {
+                ToggleButton {
+                    icon: @image-url("icons/places.svg");
+                    label: "Places";
+                    checked: root.places-open;
+                    clicked => { root.toggle-places(); }
+                }
                 ToolButton {
                     icon: @image-url("icons/up.svg");
                     label: "Go to parent folder";
@@ -403,6 +419,13 @@ export component AppWindow inherits Window {
 
             HorizontalLayout {
                 vertical-stretch: 1;
+                places := Places {
+                    visible: root.places-open;
+                    // Leaves room for the files in a small window.
+                    width: root.places-open ? min(root.places-width, root.width / 4) : 0px;
+                    resized(width) => { root.resize-places(width); }
+                    leave => { keys.focus(); }
+                }
                 // All views are always there, so that the functions above can
                 // reach them, but only the visible one is given any files.
                 ContextMenuArea {
@@ -421,6 +444,7 @@ export component AppWindow inherits Window {
                             activated => { root.menu-fill(); }
                         }
                         if root.mode == ViewMode.spreadsheet: MenuSeparator { }
+                        if root.can-pin: MenuItem { title: "Add to Sidebar"; activated => { root.menu-pin(); } }
                         MenuItem { title: "Rename"; activated => { root.menu-rename(); } }
                         MenuItem { title: "Copy to…"; activated => { root.menu-copy(); } }
                         MenuItem { title: "Move to…"; activated => { root.menu-move(); } }
@@ -509,7 +533,7 @@ export component AppWindow inherits Window {
                 }
                 sidebar := Sidebar {
                     visible: root.sidebar-open;
-                    width: root.sidebar-open ? min(root.sidebar-width, root.width / 2) : 0px;
+                    width: root.sidebar-open ? min(root.sidebar-width, max(220px, (root.width - places.width) / 2)) : 0px;
                     picture: root.preview-image;
                     text: root.preview-text;
                     show-preview: root.mode != ViewMode.gallery;

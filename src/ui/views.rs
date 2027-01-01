@@ -27,13 +27,14 @@ const MODES: [(ViewMode, &str); 5] = [
 ];
 const ICON_SIZES: std::ops::RangeInclusive<f32> = 48.0..=256.0;
 const SIDEBAR_WIDTHS: std::ops::RangeInclusive<f32> = 220.0..=640.0;
+pub const PLACES_WIDTHS: std::ops::RangeInclusive<f32> = 140.0..=400.0;
 /// Letters typed within this time of each other belong to one name.
 const TYPING_PAUSE: Duration = Duration::from_millis(900);
 
 /// The folders shown next to the open one: those above it, from the top.
 pub type Ancestors = Vec<(String, Vec<FileRow>)>;
 
-fn clamp(value: f32, range: &std::ops::RangeInclusive<f32>) -> f32 {
+pub fn clamp(value: f32, range: &std::ops::RangeInclusive<f32>) -> f32 {
     value.clamp(*range.start(), *range.end())
 }
 
@@ -54,9 +55,23 @@ impl Controller {
             self.window.set_sidebar_width(clamp(width, &SIDEBAR_WIDTHS));
         }
         self.window.set_sidebar_open(settings["sidebar_open"].as_bool().unwrap_or(true));
+        if let Some(width) = size("places_width") {
+            self.window.set_places_width(clamp(width, &PLACES_WIDTHS));
+        }
+        self.window.set_places_open(settings["places_open"].as_bool().unwrap_or(true));
+        let texts = |key: &str| {
+            let list = settings[key].as_array().into_iter().flatten();
+            list.filter_map(|v| v.as_str().map(str::to_owned)).collect()
+        };
+        {
+            let mut places = self.places.borrow_mut();
+            places.hidden = texts("places_hidden");
+            places.collapsed = texts("places_collapsed");
+        }
+        self.sync_places();
     }
 
-    fn save_view_settings_soon(self: &Rc<Self>) {
+    pub(super) fn save_view_settings_soon(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         self.settings_timer.start(TimerMode::SingleShot, SAVE_DELAY, move || {
             let Some(this) = weak.upgrade() else { return };
@@ -66,6 +81,10 @@ impl Controller {
                 "icon_size": this.window.get_icon_size(),
                 "sidebar_open": this.window.get_sidebar_open(),
                 "sidebar_width": this.window.get_sidebar_width(),
+                "places_open": this.window.get_places_open(),
+                "places_width": this.window.get_places_width(),
+                "places_hidden": this.places.borrow().hidden,
+                "places_collapsed": this.places.borrow().collapsed,
             });
             let (db, settings) = (this.engine.db().clone(), settings.to_string());
             this.attempt(async move { db.set_setting(VIEW_SETTINGS, &settings).await }, |_, ()| {});

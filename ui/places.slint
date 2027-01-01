@@ -1,0 +1,263 @@
+// The user's folders, pinned folders and drives, always at hand.
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+export struct PlaceData {
+    // The heading of a group, which can be collapsed, rather than a place.
+    header: bool,
+    collapsed: bool,
+    name: string,
+    path: string,
+    kind: string,
+    // Whether it can be moved and is the user's to remove.
+    pinned: bool,
+}
+
+export global PlaceList {
+    in property <[PlaceData]> places;
+    in property <string> folder;
+    in property <bool> has-hidden;
+    callback open(index: int);
+    callback toggle-group(index: int);
+    callback remove(index: int);
+    callback show-hidden();
+    // Put a pin in front of what is at `to`.
+    callback move(index: int, to: int);
+
+    pure public function icon(kind: string) -> image {
+        kind == "home" ? @image-url("icons/home.svg")
+            : kind == "desktop" ? @image-url("icons/desktop.svg")
+            : kind == "documents" ? @image-url("icons/document.svg")
+            : kind == "downloads" ? @image-url("icons/download.svg")
+            : kind == "music" ? @image-url("icons/audio.svg")
+            : kind == "pictures" ? @image-url("icons/image.svg")
+            : kind == "videos" ? @image-url("icons/video.svg")
+            : kind == "computer" ? @image-url("icons/computer.svg")
+            : kind == "drive" ? @image-url("icons/drive.svg")
+            : kind == "network" ? @image-url("icons/network.svg")
+            : @image-url("icons/folder-outline.svg")
+    }
+}
+
+export component Places inherits Rectangle {
+    callback resized(width: length);
+    callback leave();
+
+    private property <length> row-height: 28px;
+    // The one that the keyboard is at, and the one that the menu is about.
+    private property <int> current: -1;
+    private property <int> menu-row: -1;
+    // The pin that is being dragged, and the row it would go in front of.
+    private property <int> dragged: -1;
+    private property <int> target: -1;
+
+    background: Theme.surface;
+    clip: true;
+
+    function activate(index: int) {
+        if PlaceList.places[index].header {
+            PlaceList.toggle-group(index);
+        } else {
+            PlaceList.open(index);
+        }
+    }
+    function reveal() {
+        if root.current * root.row-height < -scroll.content-y {
+            scroll.content-y = -root.current * root.row-height;
+        } else if (root.current + 1) * root.row-height > scroll.visible-height - scroll.content-y {
+            scroll.content-y = scroll.visible-height - (root.current + 1) * root.row-height;
+        }
+    }
+
+    // Opened by hand, because it is about the place that was clicked on.
+    menu := ContextMenuArea {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        Menu {
+            if !PlaceList.places[root.menu-row].header: MenuItem {
+                title: "Open";
+                activated => { PlaceList.open(root.menu-row); }
+            }
+            if !PlaceList.places[root.menu-row].header: MenuItem {
+                title: PlaceList.places[root.menu-row].pinned ? "Remove from Sidebar" : "Hide from Sidebar";
+                activated => { PlaceList.remove(root.menu-row); }
+            }
+            if PlaceList.has-hidden: MenuItem {
+                title: "Show Hidden Places";
+                activated => { PlaceList.show-hidden(); }
+            }
+        }
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        accessible-role: list;
+        accessible-label: "Places";
+        accessible-item-count: PlaceList.places.length;
+        focus-gained => {
+            root.current = clamp(root.current, 0, PlaceList.places.length - 1);
+        }
+        key-pressed(event) => {
+            if event.modifiers.control || event.modifiers.meta || event.modifiers.alt {
+                return reject;
+            }
+            if event.text == Key.DownArrow || event.text == Key.UpArrow {
+                root.current = clamp(root.current + (event.text == Key.DownArrow ? 1 : -1),
+                    0, PlaceList.places.length - 1);
+                root.reveal();
+                return accept;
+            }
+            if event.text == Key.Home || event.text == Key.End {
+                root.current = event.text == Key.Home ? 0 : PlaceList.places.length - 1;
+                root.reveal();
+                return accept;
+            }
+            if (event.text == Key.Return || event.text == " ") && root.current >= 0 {
+                root.activate(root.current);
+                return accept;
+            }
+            if event.text == Key.Delete && root.current >= 0 {
+                PlaceList.remove(root.current);
+                return accept;
+            }
+            if event.text == Key.Escape {
+                root.leave();
+                return accept;
+            }
+            // Anything else would act on the files, which is surprising
+            // while the focus is here.
+            event.text == Key.Tab || event.text == Key.Backtab || event.text == Key.F6
+                || event.text == Key.F9 || event.text == Key.F11 ? reject : accept
+        }
+
+        scroll := ScrollView {
+            content-width: self.visible-width;
+            content-height: PlaceList.places.length * root.row-height + 16px;
+
+            for place[i] in PlaceList.places: Rectangle {
+                private property <bool> here: !place.header && place.path == PlaceList.folder;
+                x: 8px;
+                y: 8px + i * root.row-height;
+                width: parent.width - 16px;
+                height: root.row-height;
+                opacity: i == root.dragged && root.target >= 0 ? 0.5 : 1;
+                accessible-role: list-item;
+                accessible-label: place.name;
+                accessible-description: place.path;
+                accessible-item-index: i;
+                accessible-item-selected: self.here;
+                accessible-expandable: place.header;
+                accessible-expanded: place.header && !place.collapsed;
+                accessible-action-default => { root.activate(i); }
+
+                Rectangle {
+                    height: parent.height - 2px;
+                    border-radius: 5px;
+                    border-width: keys.has-focus && i == root.current ? 1px : 0px;
+                    border-color: Theme.accent;
+                    background: parent.here ? Theme.selection
+                        : touch.has-hover && !place.header ? Theme.hover : transparent;
+                }
+                if place.header: HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 8px;
+                    Text {
+                        text: place.name;
+                        color: Theme.muted;
+                        font-size: 11px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                    if touch.has-hover || place.collapsed: Image {
+                        width: 12px;
+                        source: place.collapsed ? @image-url("icons/chevron-right.svg")
+                            : @image-url("icons/chevron-down.svg");
+                        colorize: Theme.muted;
+                    }
+                }
+                if !place.header: HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 6px;
+                    spacing: 8px;
+                    Image {
+                        width: 16px;
+                        source: PlaceList.icon(place.kind);
+                        colorize: Theme.accent;
+                    }
+                    Text {
+                        text: place.name;
+                        color: Theme.text;
+                        font-size: Theme.font-size;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                }
+                touch := TouchArea {
+                    // Releasing it elsewhere ends a drag instead.
+                    clicked => {
+                        if root.dragged < 0 {
+                            root.current = i;
+                            root.activate(i);
+                        }
+                    }
+                    moved => {
+                        if place.pinned && abs(self.mouse-y - self.pressed-y) > 6px {
+                            root.dragged = i;
+                        }
+                        if root.dragged == i {
+                            root.target = clamp(round((i * root.row-height + self.mouse-y) / root.row-height),
+                                1, PlaceList.places.length);
+                        }
+                    }
+                    pointer-event(event) => {
+                        if event.button == PointerEventButton.right && event.kind == PointerEventKind.down
+                                && (!place.header || PlaceList.has-hidden) {
+                            root.menu-row = i;
+                            menu.show({
+                                x: self.absolute-position.x - root.absolute-position.x + self.mouse-x,
+                                y: self.absolute-position.y - root.absolute-position.y + self.mouse-y,
+                            });
+                        }
+                        if event.kind == PointerEventKind.down {
+                            root.dragged = -1;
+                            root.target = -1;
+                        }
+                        if event.kind == PointerEventKind.up && root.target >= 0 {
+                            PlaceList.move(i, root.target);
+                        }
+                        if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                            root.target = -1;
+                        }
+                    }
+                }
+            }
+
+            // Where a pin would go.
+            if root.target >= 0: Rectangle {
+                x: 8px;
+                y: 6px + root.target * root.row-height;
+                width: parent.width - 16px;
+                height: 2px;
+                background: Theme.accent;
+            }
+        }
+    }
+
+    TouchArea {
+        x: parent.width - self.width;
+        width: 5px;
+        mouse-cursor: ew-resize;
+        accessible-role: none;
+        moved => { root.resized(root.width + self.mouse-x - self.pressed-x); }
+        Rectangle {
+            x: parent.width - 1px;
+            width: 1px;
+            background: parent.has-hover ? Theme.accent : Theme.border;
+        }
+    }
+}
