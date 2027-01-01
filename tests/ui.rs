@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use nomen::engine::Engine;
 use nomen::places::Places;
 use nomen::places::xdg::Xdg;
+use nomen::preview::Previews;
 use nomen::ui::{AppWindow, Controller, FieldData, Info, PlaceList, ViewMode};
 use slint::platform::Key;
 use slint::{ComponentHandle, Model, SharedString};
@@ -390,7 +391,8 @@ fn the_window_works_end_to_end() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _guard = runtime.enter();
     let (data, cache) = (dir.path().join("data"), dir.path().join("cache"));
-    let (engine, events) = runtime.block_on(Engine::open(&data, Some(cache))).unwrap();
+    let (engine, events) =
+        runtime.block_on(Engine::open(&data, Previews::new(Some(cache)))).unwrap();
     let window = AppWindow::new().unwrap();
     let folder = files.to_str().unwrap().to_owned();
     let controller = Controller::start(window.clone_strong(), engine, events, Some(folder));

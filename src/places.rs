@@ -9,6 +9,8 @@
 mod macos;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub(crate) use windows::Com;
 pub mod xdg;
 
 use std::path::{Path, PathBuf};

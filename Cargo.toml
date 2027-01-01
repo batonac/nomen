@@ -38,6 +38,7 @@ resvg = { version = "0.49", default-features = false, features = ["text", "syste
 rfd = "0.18"
 roxmltree = "0.21"
 serde_json = "1"
+shlex = "2"
 slint = { version = "1.19", default-features = false, features = [
     "std",
     "compat-1-18",
@@ -52,6 +53,7 @@ trash = "5.4"
 # Pinned exactly: concurrent full-text-index writes under MVCC landed in the
 # 0.9 pre-releases, and the on-disk FTS format may still change between them.
 turso = { version = "=0.9.0-pre.13", features = ["fts"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(unix)'.dependencies]
 xattr = "1.7"
@@ -61,11 +63,18 @@ xattr = "1.7"
 tokio = { version = "1", features = ["net"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
 core-foundation = "0.10"
+objc2 = "0.6"
+objc2-core-foundation = "0.3"
+objc2-foundation = "0.3"
+objc2-quick-look-thumbnailing = { version = "0.3", features = ["block2", "objc2-core-foundation", "objc2-uniform-type-identifiers"] }
+objc2-uniform-type-identifiers = "0.3"
 
 # The version that Slint uses.
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
+    "Win32_Graphics_Gdi",
     "Win32_Storage_EnhancedStorage",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",

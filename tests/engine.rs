@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use nomen::engine::{Engine, Event};
 use nomen::model::*;
+use nomen::preview::Previews;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::{sleep, timeout};
 
@@ -30,7 +31,8 @@ impl App {
         let dir = tempfile::tempdir().unwrap();
         let files = dir.path().join("files");
         copy_fixtures(&files);
-        let (engine, events) = Engine::open(&dir.path().join("data"), None).await.unwrap();
+        let (engine, events) =
+            Engine::open(&dir.path().join("data"), Previews::new(None)).await.unwrap();
         Self { engine, events, folder: files.to_str().unwrap().into(), _dir: dir }
     }
 
@@ -172,7 +174,8 @@ async fn unfinished_edits_resume_after_a_restart() {
         let file = nomen::index::stat(&path).unwrap();
         db.queue_edits(&[(file, column.clone(), Some("Survivor".into()))]).await.unwrap();
     }
-    let (engine, _events) = Engine::open(&dir.path().join("data"), None).await.unwrap();
+    let (engine, _events) =
+        Engine::open(&dir.path().join("data"), Previews::new(None)).await.unwrap();
     engine.settle().await.unwrap();
     assert_eq!(on_disk(path.to_str().unwrap(), "Title").as_deref(), Some("Survivor"));
 }

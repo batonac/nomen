@@ -2,6 +2,7 @@
 
 use anyhow::Context;
 use nomen::engine::Engine;
+use nomen::preview::Previews;
 use nomen::ui;
 
 fn main() -> anyhow::Result<()> {
@@ -10,6 +11,6 @@ fn main() -> anyhow::Result<()> {
     // Lets UI callbacks, which run on this thread, spawn tasks.
     let _guard = runtime.enter();
     let data_dir = Engine::default_data_dir()?;
-    let (engine, events) = runtime.block_on(Engine::open(&data_dir, dirs::cache_dir()))?;
+    let (engine, events) = runtime.block_on(Engine::open(&data_dir, Previews::detect()))?;
     ui::run(engine, events, folder)
 }
