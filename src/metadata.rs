@@ -28,7 +28,7 @@ use exiftool_rs::{ExifTool, Options};
 use crate::model::{Tag, TagWrite, USER_NAMESPACE, WriteDest, split_tags};
 
 /// Prefix of the extended attributes that hold user-defined fields.
-const XATTR_PREFIX: &str = "user.nomen.";
+pub const XATTR_PREFIX: &str = "user.nomen.";
 
 /// A pool of metadata engines. Each one is used by a single thread at a time
 /// and keeps its parsed tag tables between files, which makes reuse cheap.
@@ -459,7 +459,7 @@ mod xattr {
 }
 
 /// Copy the extended attributes a user can set from one file to another.
-pub fn copy_xattrs(from: &Path, to: &Path) -> io::Result<()> {
+fn copy_xattrs(from: &Path, to: &Path) -> io::Result<()> {
     let names = match xattr::list(from) {
         Ok(names) => names,
         Err(e) if e.kind() == io::ErrorKind::Unsupported => return Ok(()),

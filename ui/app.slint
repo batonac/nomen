@@ -2,13 +2,13 @@ import { CheckBox, ComboBox, LineEdit, Palette, Slider } from "std-widgets.slint
 import { Bar, SystemColors, Theme, ToggleButton, ToolButton } from "theme.slint";
 import { Breadcrumb, Segment } from "breadcrumb.slint";
 import { ColumnData, Grid } from "grid.slint";
-import { RowData, ViewMode } from "files.slint";
+import { Drag, RowData, ViewMode } from "files.slint";
 import { ColumnView, GalleryView, IconView, PaneData, PaneRow, QuickLook } from "views.slint";
 import { Frame, TitleBar, WindowButton } from "titlebar.slint";
 import { PlaceData, PlaceList, Places } from "places.slint";
 import { ChipData, DetailData, FieldData, Info, Sidebar } from "sidebar.slint";
 
-export { ChipData, ColumnData, DetailData, FieldData, Frame, Info, PaneData, PaneRow, Palette, PlaceData, PlaceList, RowData, Segment, SystemColors, Theme, ViewMode, WindowButton }
+export { ChipData, ColumnData, DetailData, Drag, FieldData, Frame, Info, PaneData, PaneRow, Palette, PlaceData, PlaceList, RowData, Segment, SystemColors, Theme, ViewMode, WindowButton }
 
 // A name for each mode, its icon and its shortcut, which is its place here.
 struct Mode {
@@ -64,6 +64,14 @@ export component AppWindow inherits Window {
     callback set-mode(mode: ViewMode);
     callback row-pressed(row: int, column: int, toggle: bool, extend: bool, secondary: bool);
     callback row-activated(row: int, column: int);
+    callback row-clicked(row: int);
+    // The system doesn't tell about drags that it has no part in.
+    callback drop-dragged();
+    // Whether what is dragged is above the files, and not a toolbar or such.
+    out property <bool> over-files: Drag.x >= files-area.absolute-position.x
+        && Drag.x < files-area.absolute-position.x + files-area.width
+        && Drag.y >= files-area.absolute-position.y
+        && Drag.y < files-area.absolute-position.y + files-area.height;
     callback deselect();
     callback commit-edit(rows: int, columns: int);
     callback cancel-edit();
@@ -78,6 +86,9 @@ export component AppWindow inherits Window {
     callback menu-edit();
     callback menu-rename();
     callback menu-fill();
+    callback menu-clip(cut: bool);
+    callback menu-paste();
+    callback menu-duplicate();
     callback menu-copy();
     callback menu-move();
     callback menu-reveal();
@@ -138,10 +149,15 @@ export component AppWindow inherits Window {
     in-out property <string> error;
     in-out property <string> question;
     in property <string> question-action;
+    // Another answer, if there is one.
+    in property <string> question-other;
     in property <string> status;
     in property <string> activity;
     in property <bool> indexing-tree;
+    in property <bool> copying;
+    callback stop-copying();
     callback confirm();
+    callback confirm-other();
     callback dismiss();
     callback toggle-tree-indexing();
 
@@ -415,6 +431,10 @@ export component AppWindow inherits Window {
                     primary: true;
                     clicked => { root.confirm(); }
                 }
+                if root.question-other != "": ToolButton {
+                    text: root.question-other;
+                    clicked => { root.confirm-other(); }
+                }
                 ToolButton {
                     text: "Cancel";
                     clicked => { root.dismiss(); }
@@ -433,7 +453,7 @@ export component AppWindow inherits Window {
                 }
                 // All views are always there, so that the functions above can
                 // reach them, but only the visible one is given any files.
-                ContextMenuArea {
+                files-area := ContextMenuArea {
                     horizontal-stretch: 1;
                     Menu {
                         MenuItem { title: "Open"; activated => { root.menu-open(); } }
@@ -451,8 +471,14 @@ export component AppWindow inherits Window {
                         if root.mode == ViewMode.spreadsheet: MenuSeparator { }
                         if root.can-pin: MenuItem { title: "Add to Sidebar"; activated => { root.menu-pin(); } }
                         MenuItem { title: "Rename"; activated => { root.menu-rename(); } }
+                        MenuItem { title: "Duplicate"; activated => { root.menu-duplicate(); } }
+                        MenuSeparator { }
+                        MenuItem { title: "Cut"; activated => { root.menu-clip(true); } }
+                        MenuItem { title: "Copy"; activated => { root.menu-clip(false); } }
+                        MenuItem { title: "Paste"; activated => { root.menu-paste(); } }
                         MenuItem { title: "Copy to…"; activated => { root.menu-copy(); } }
                         MenuItem { title: "Move to…"; activated => { root.menu-move(); } }
+                        MenuSeparator { }
                         MenuItem { title: "Move to Trash"; activated => { root.menu-trash(); } }
                     }
 
@@ -473,6 +499,7 @@ export component AppWindow inherits Window {
                             root.row-pressed(row, column, toggle, extend, secondary);
                         }
                         activated(row, column) => { root.row-activated(row, column); }
+                        clicked(row) => { root.row-clicked(row); }
                         commit(rows, columns) => { root.commit-edit(rows, columns); }
                         cancel => { root.cancel-edit(); }
                         toggle-expanded(row) => { root.toggle-expanded(row); }
@@ -489,6 +516,7 @@ export component AppWindow inherits Window {
                             root.row-pressed(row, column, toggle, extend, secondary);
                         }
                         activated(row, column) => { root.row-activated(row, column); }
+                        clicked(row) => { root.row-clicked(row); }
                         commit(rows, columns) => { root.commit-edit(rows, columns); }
                         cancel => { root.cancel-edit(); }
                         deselect => { root.deselect(); }
@@ -506,6 +534,7 @@ export component AppWindow inherits Window {
                             root.row-pressed(row, column, toggle, extend, secondary);
                         }
                         activated(row, column) => { root.row-activated(row, column); }
+                        clicked(row) => { root.row-clicked(row); }
                         commit(rows, columns) => { root.commit-edit(rows, columns); }
                         cancel => { root.cancel-edit(); }
                         deselect => { root.deselect(); }
@@ -525,8 +554,15 @@ export component AppWindow inherits Window {
                             root.row-pressed(row, column, toggle, extend, secondary);
                         }
                         activated(row, column) => { root.row-activated(row, column); }
+                        clicked(row) => { root.row-clicked(row); }
                         commit(rows, columns) => { root.commit-edit(rows, columns); }
                         cancel => { root.cancel-edit(); }
+                    }
+                    // The open folder takes what isn't above another one.
+                    if Drag.active && root.over-files && Drag.path == ""
+                        && (Drag.row < 0 || root.rows[Drag.row].kind != "folder"): Rectangle {
+                        border-width: 2px;
+                        border-color: Theme.accent.with-alpha(0.5);
                     }
                     if root.quick-look: QuickLook {
                         name: root.preview-name;
@@ -566,6 +602,14 @@ export component AppWindow inherits Window {
                         font-size: Theme.small-font-size;
                         vertical-alignment: center;
                     }
+                    if root.copying: VerticalLayout {
+                        alignment: center;
+                        ToolButton {
+                            min-height: 22px;
+                            text: "Stop Copying";
+                            clicked => { root.stop-copying(); }
+                        }
+                    }
                     if root.mode == ViewMode.icons: Slider {
                         width: 120px;
                         minimum: 48;
@@ -583,6 +627,20 @@ export component AppWindow inherits Window {
                     }
                 }
             }
+        }
+    }
+
+    if Drag.active && Drag.label != "": Rectangle {
+        x: min(Drag.x + 14px, root.width - self.width - 4px);
+        y: min(Drag.y + 14px, root.height - self.height - 4px);
+        width: dragged.preferred-width + 20px;
+        height: 26px;
+        border-radius: 6px;
+        background: Theme.accent;
+        dragged := Text {
+            text: Drag.label;
+            color: Theme.on-accent;
+            font-size: Theme.small-font-size;
         }
     }
 

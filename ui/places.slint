@@ -1,6 +1,7 @@
 // The user's folders, pinned folders and drives, always at hand.
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
+import { Drag } from "files.slint";
 
 export struct PlaceData {
     // The heading of a group, which can be collapsed, rather than a place.
@@ -155,7 +156,8 @@ export component Places inherits Rectangle {
                 Rectangle {
                     height: parent.height - 2px;
                     border-radius: 5px;
-                    border-width: keys.has-focus && i == root.current ? 1px : 0px;
+                    border-width: Drag.active && touch.has-hover && !place.header ? 2px
+                        : keys.has-focus && i == root.current ? 1px : 0px;
                     border-color: Theme.accent;
                     background: parent.here ? Theme.selection
                         : touch.has-hover && !place.header ? Theme.hover : transparent;
@@ -198,6 +200,14 @@ export component Places inherits Rectangle {
                     }
                 }
                 touch := TouchArea {
+                    changed has-hover => {
+                        if self.has-hover {
+                            Drag.row = -1;
+                            Drag.path = place.header ? "" : place.path;
+                        } else if Drag.path == place.path {
+                            Drag.path = "";
+                        }
+                    }
                     // Releasing it elsewhere ends a drag instead.
                     clicked => {
                         if root.dragged < 0 {

@@ -84,6 +84,11 @@ impl Mounts {
         self.all.iter().rev().find(|m| m.point == path).is_some_and(|m| m.remote)
     }
 
+    /// Whether anything is mounted on this folder or below it.
+    pub fn has_drive_in(&self, folder: &Path) -> bool {
+        self.all.iter().any(|m| m.point.starts_with(folder))
+    }
+
     /// Whether looking at a path would mount something.
     fn is_dormant(&self, path: &Path) -> bool {
         let under = self.all.iter().filter(|m| path.starts_with(&m.point));

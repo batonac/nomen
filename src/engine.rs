@@ -5,14 +5,15 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::spawn_blocking;
 
 use crate::db::Db;
-use crate::fileops;
+use crate::fileops::{self, Job};
 use crate::index::watcher::FolderWatch;
 use crate::index::{FAR, index_folder, is_far, scan, stat, writer};
 use crate::metadata::Metadata;
@@ -28,9 +29,96 @@ pub enum Event {
     Indexing { folder: String, done: usize, total: usize },
     /// An edit could not be written and was reverted.
     WriteFailed { path: String, message: String },
+    /// Files are being copied, so much of them by now.
+    Transferring { bytes: u64 },
     /// Something else went wrong in the background.
     Error(String),
 }
+
+/// What to do with files that are put into another folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transfer {
+    Copy,
+    Move,
+    /// Move them on the same drive, and copy them to another.
+    Usual,
+}
+
+/// What to do if there is a file of the same name already.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Clash {
+    /// Nothing, for any of the files, but tell which ones.
+    Ask,
+    KeepBoth,
+    /// Move the other one to the trash.
+    Replace,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Transferred {
+    /// Where the files are now.
+    pub paths: Vec<String>,
+    /// What is in the way. If there is any, nothing has been done.
+    pub clashes: Vec<String>,
+    /// Some copies lack their user-defined fields.
+    pub fields_lost: bool,
+    /// What stopped it.
+    pub error: Option<String>,
+}
+
+enum Undo {
+    Edits(i64),
+    Files {
+        /// Where they are and where they were.
+        moved: Vec<(PathBuf, PathBuf)>,
+        made: Vec<PathBuf>,
+    },
+}
+
+/// For one file or folder.
+struct Step {
+    from: PathBuf,
+    to: PathBuf,
+    moving: bool,
+    /// Whether something else has the name.
+    taken: bool,
+    /// Whether it is a copy next to the original.
+    duplicate: bool,
+}
+
+fn plan(paths: &[String], folder: &Path, how: Transfer) -> fileops::OpResult<Vec<Step>> {
+    let mut plan: Vec<Step> = Vec::new();
+    for path in paths {
+        let from = PathBuf::from(path);
+        fileops::expect(&from)?;
+        let parent = from.parent().unwrap_or(&from);
+        let in_place = parent == folder;
+        let moving = match how {
+            Transfer::Copy => false,
+            Transfer::Move => true,
+            Transfer::Usual => fileops::on_same_drive(parent, folder),
+        };
+        // It is there already.
+        if in_place && moving {
+            continue;
+        }
+        let to = fileops::destination(&from, folder)?;
+        let duplicate = in_place || plan.iter().any(|other| other.to == to);
+        let taken = !duplicate && fileops::exists(&to);
+        plan.push(Step { from, to, moving, taken, duplicate });
+    }
+    Ok(plan)
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(300);
 
 /// A folder's columns and files.
 #[derive(Clone, Debug)]
@@ -62,7 +150,9 @@ struct Inner {
     moves: writer::Moves,
     /// Batches that can be undone. Only this session's: undoing something
     /// from last week by accident would be a nasty surprise.
-    undo: Mutex<Vec<i64>>,
+    undo: Mutex<Vec<Undo>>,
+    /// Copies under way.
+    jobs: Mutex<Vec<Weak<Job>>>,
 }
 
 impl Engine {
@@ -86,6 +176,7 @@ impl Engine {
                 queue_changed: Notify::new(),
                 moves: writer::Moves::default(),
                 undo: Mutex::default(),
+                jobs: Mutex::default(),
             }),
         };
         tokio::spawn(engine.clone().write_back());
@@ -321,7 +412,7 @@ impl Engine {
         })
         .await??;
         let batch = self.db().queue_edits(&edits).await?;
-        self.inner.undo.lock().unwrap().push(batch);
+        self.inner.undo.lock().unwrap().push(Undo::Edits(batch));
         self.inner.queue_changed.notify_one();
         Ok(())
     }
@@ -330,11 +421,15 @@ impl Engine {
     /// `None` if there is nothing to undo.
     pub async fn undo(&self) -> Result<Option<usize>> {
         loop {
-            let Some(batch) = self.inner.undo.lock().unwrap().pop() else { return Ok(None) };
+            let Some(last) = self.inner.undo.lock().unwrap().pop() else { return Ok(None) };
+            let batch = match last {
+                Undo::Edits(batch) => batch,
+                Undo::Files { moved, made } => return self.undo_files(moved, made).await.map(Some),
+            };
             let files = match self.db().undo(batch).await {
                 Ok(files) => files,
                 Err(e) => {
-                    self.inner.undo.lock().unwrap().push(batch);
+                    self.inner.undo.lock().unwrap().push(Undo::Edits(batch));
                     return Err(e.into());
                 }
             };
@@ -344,6 +439,25 @@ impl Engine {
                 return Ok(Some(files));
             }
         }
+    }
+
+    /// Move files back to where they were, and copies to the trash.
+    async fn undo_files(
+        &self,
+        moved: Vec<(PathBuf, PathBuf)>,
+        made: Vec<PathBuf>,
+    ) -> Result<usize> {
+        let count = moved.len() + made.len();
+        // The last one first, as they could depend on each other.
+        for (now, before) in moved.into_iter().rev() {
+            let step = Step { from: now, to: before, moving: true, taken: false, duplicate: false };
+            self.take_step(step, Clash::Ask, Arc::default()).await?;
+        }
+        if !made.is_empty() {
+            let paths: Vec<_> = made.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+            self.trash(&paths).await?;
+        }
+        Ok(count)
     }
 
     /// Runs for as long as the application does.
@@ -385,25 +499,110 @@ impl Engine {
         Ok(new)
     }
 
-    /// Move `paths` into `folder`. Stops at the first failure.
-    pub async fn move_to(&self, paths: &[String], folder: &str) -> Result<()> {
-        for path in paths {
-            let (from, to) = (PathBuf::from(path), PathBuf::from(folder));
-            let mut moves = self.inner.moves.lock().await;
-            *moves += 1;
-            let new = blocking(move || fileops::move_into(&from, &to)).await?;
-            self.db().rename(path, &new.to_string_lossy()).await?;
+    /// Copy or move `paths` into `folder`, up to the first failure.
+    pub async fn transfer(
+        &self,
+        paths: &[String],
+        folder: &str,
+        how: Transfer,
+        clash: Clash,
+    ) -> Result<Transferred> {
+        let (from, to) = (paths.to_vec(), PathBuf::from(folder));
+        let plan = blocking(move || plan(&from, &to, how)).await?;
+        let taken: Vec<&Step> = plan.iter().filter(|s| s.taken).collect();
+        if clash == Clash::Ask && !taken.is_empty() {
+            let names = taken.iter().map(|s| s.to.to_string_lossy().into_owned()).collect();
+            return Ok(Transferred { clashes: names, ..Transferred::default() });
         }
-        Ok(())
+
+        let job = Arc::new(Job::default());
+        self.inner.jobs.lock().unwrap().push(Arc::downgrade(&job));
+        // Ends along with this function, however that happens.
+        let reporter = AbortOnDrop(tokio::spawn({
+            let (engine, job) = (self.clone(), Arc::clone(&job));
+            async move {
+                loop {
+                    tokio::time::sleep(PROGRESS_INTERVAL).await;
+                    let copied = job.copied.load(Ordering::Relaxed);
+                    engine.emit(Event::Transferring { bytes: copied });
+                }
+            }
+        }));
+        let mut done = Transferred::default();
+        let (mut moved, mut made) = (Vec::new(), Vec::new());
+        for step in plan {
+            let (old, moving) = (step.from.clone(), step.moving);
+            let result = self.take_step(step, clash, Arc::clone(&job)).await;
+            let (new, lost) = match result {
+                Ok(result) => result,
+                Err(_) if job.stop.load(Ordering::Relaxed) => break,
+                Err(e) => {
+                    done.error = Some(format!("{e:#}"));
+                    break;
+                }
+            };
+            done.fields_lost |= lost;
+            done.paths.push(new.to_string_lossy().into_owned());
+            if moving {
+                moved.push((new, old));
+            } else {
+                made.push(new);
+            }
+        }
+        drop(reporter);
+        if !moved.is_empty() || !made.is_empty() {
+            self.inner.undo.lock().unwrap().push(Undo::Files { moved, made });
+        }
+        Ok(done)
     }
 
-    /// Copy `paths` into `folder`. Stops at the first failure.
-    pub async fn copy_to(&self, paths: &[String], folder: &str) -> Result<()> {
-        for path in paths {
-            let (from, to) = (PathBuf::from(path), PathBuf::from(folder));
-            blocking(move || fileops::copy_into(&from, &to)).await?;
+    async fn take_step(&self, step: Step, clash: Clash, job: Arc<Job>) -> Result<(PathBuf, bool)> {
+        // Nothing else has to wait for a copy, which can take long.
+        let mut moves = None;
+        if step.moving {
+            **moves.insert(self.inner.moves.lock().await) += 1;
         }
-        Ok(())
+        let (old, moving) = (step.from.to_string_lossy().into_owned(), step.moving);
+        let (new, lost) = blocking(move || {
+            let mut to = step.to;
+            // Before anything makes room for it.
+            fileops::expect(&step.from)?;
+            // Looked at again, as things may have changed since the plan.
+            if fileops::exists(&to) {
+                match clash {
+                    Clash::Replace if step.from.starts_with(&to) => {
+                        return Err(format!(
+                            "{} is inside of what it would replace",
+                            step.from.display()
+                        ));
+                    }
+                    Clash::Replace if step.taken => fileops::trash(std::slice::from_ref(&to))?,
+                    Clash::KeepBoth => to = fileops::free_name(&to),
+                    // A duplicate in the same folder needs no question.
+                    _ if step.duplicate => to = fileops::free_name(&to),
+                    _ => {}
+                }
+            }
+            let lost = if moving {
+                fileops::relocate_to(&step.from, &to, &job)?;
+                false
+            } else {
+                fileops::copy(&step.from, &to, &job)?
+            };
+            Ok((to, lost))
+        })
+        .await?;
+        if moving {
+            self.db().rename(&old, &new.to_string_lossy()).await?;
+        }
+        Ok((new, lost))
+    }
+
+    /// Stop all copies. What is complete stays.
+    pub fn stop_transfers(&self) {
+        for job in self.inner.jobs.lock().unwrap().drain(..).filter_map(|job| job.upgrade()) {
+            job.stop.store(true, Ordering::Relaxed);
+        }
     }
 
     pub async fn trash(&self, paths: &[String]) -> Result<()> {

@@ -9,10 +9,12 @@
 //! * [`mounts`]: drives that had better not be looked at without need
 //! * [`places`]: the system's standard folders, pinned folders and drives
 //! * [`engine`]: the async API the UI talks to
+//! * [`exchange`]: files on the clipboard and dragged between programs
 //! * [`ui`]: the Slint front end
 
 pub mod db;
 pub mod engine;
+pub mod exchange;
 pub mod fields;
 pub mod fileops;
 pub mod index;

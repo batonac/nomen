@@ -1,6 +1,6 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { CellText, Editor, Icons, RowData } from "files.slint";
+import { Drag, FileTouch, CellText, Editor, Icons, RowData } from "files.slint";
 
 // A column to the right of the frozen icon and name columns.
 export struct ColumnData {
@@ -84,6 +84,7 @@ export component Grid inherits Rectangle {
 
     callback pressed(row: int, column: int, toggle: bool, extend: bool, secondary: bool);
     callback activated(row: int, column: int);
+    callback clicked(row: int);
     callback commit(rows: int, columns: int);
     callback cancel();
     callback fill(from: int, to: int);
@@ -194,6 +195,8 @@ export component Grid inherits Rectangle {
                 height: root.row-height;
                 width: list.content-width;
                 background: self.tint;
+                border-width: Drag.active && touch.has-hover && row.kind == "folder" ? 2px : 0px;
+                border-color: Theme.accent;
                 accessible-role: list-item;
                 accessible-label: row.name;
                 accessible-item-index: r;
@@ -256,19 +259,17 @@ export component Grid inherits Rectangle {
                     background: Theme.border.with-alpha(0.4);
                 }
 
-                touch := TouchArea {
+                touch := FileTouch {
+                    // Of a spreadsheet only the names, as the cells are for editing.
+                    file-row: !root.spreadsheet || self.pressed-x + list.content-x < root.frozen-width ? r : -1;
                     private property <int> column: self.mouse-x + list.content-x < root.icon-width + row-item.indent
                         ? 0
                         : self.mouse-x + list.content-x < root.frozen-width ? 1
                         : root.column-at(self.mouse-x - root.frozen-width);
-                    pointer-event(event) => {
-                        if event.kind == PointerEventKind.down {
-                            root.pressed(r, self.column,
-                                event.modifiers.control || event.modifiers.meta,
-                                event.modifiers.shift,
-                                event.button == PointerEventButton.right);
-                        }
+                    pressed-with(toggle, extend, secondary) => {
+                        root.pressed(r, self.column, toggle, extend, secondary);
                     }
+                    clicked => { root.clicked(r); }
                     double-clicked => { root.activated(r, self.column); }
                 }
 

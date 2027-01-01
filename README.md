@@ -66,7 +66,8 @@ right shows a preview of the selected file and its metadata, which can be edited
 | Backspace, Alt+Left | Parent folder |
 | F6, Ctrl+L | Type a path |
 | Ctrl+F | Search names and metadata |
-| Ctrl+A, Ctrl+Z, Delete, F5 | Select all, undo the last edit, move to trash, reload |
+| Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut and paste files, also from and to other programs |
+| Ctrl+A, Ctrl+Z, Delete, F5 | Select all, undo the last edit, copy or move, move to trash, reload |
 
 ### Places
 
@@ -85,6 +86,22 @@ pins to arrange them, and right-click to remove them, which other programs see a
 well. Anything else can be hidden. Network drives, and those that are mounted on use,
 are left alone until you open them, also where they appear among other folders.
 **Index Subfolders** skips them unless it starts on one.
+
+### Copying and moving files
+
+Besides the clipboard, drag files onto a folder in any view, onto a pinned folder
+or drive, or onto a folder in the path. In a spreadsheet, drag them by their name.
+
+- Inside the window files are moved, and copied if it is another drive. With Ctrl
+  they are always copied, with Shift always moved.
+- What comes from another program is copied, unless that asks for a move.
+- If a name is taken, Nomen asks: **Keep Both** gives the new one another name,
+  **Replace** moves the old one to the trash. Nothing is ever overwritten.
+- Large copies can be stopped, which leaves nothing half done behind.
+- Ctrl+Z moves files back, and copies to the trash.
+
+Dragging files out to other programs works on Wayland only; there, whether Ctrl
+and Shift count once the drag has begun is up to the compositor.
 
 ### In the sidebar with metadata
 
@@ -193,6 +210,7 @@ resize it. The buttons follow the system:
 | `ui/*.slint` | The window |
 | `src/ui.rs`, `src/ui/` | Connects the window to the engine; runs on the UI thread |
 | `src/ui/frame.rs`, `ui/titlebar.slint` | The frame of the window |
+| `src/exchange.rs`, `src/exchange/` | Files on the clipboard and dragged between programs |
 | `src/engine.rs` | Everything the app can do, without a UI |
 | `src/index/` | Background indexing, folder watching, and writing edits to files |
 | `src/db.rs` | The index: schema, queries, search |
