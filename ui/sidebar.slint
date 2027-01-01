@@ -318,7 +318,7 @@ component Toggle inherits FocusScope {
         background: root.value == "True" ? Theme.accent : transparent;
         Text {
             text: root.mixed ? "–" : root.value == "True" ? "✓" : "";
-            color: root.value == "True" ? Theme.background : Theme.text;
+            color: root.value == "True" ? Theme.on-accent : Theme.text;
         }
         TouchArea { clicked => { root.toggle(); } }
     }

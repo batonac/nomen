@@ -4034,6 +4034,7 @@ dependencies = [
  "exiftool-rs",
  "hayro",
  "i-slint-backend-testing",
+ "i-slint-core",
  "image",
  "jiff",
  "md-5",

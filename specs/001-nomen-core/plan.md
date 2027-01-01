@@ -52,6 +52,8 @@ ui/*.slint ── src/ui.rs (controller, UI thread)
 
 **UI** (`src/ui.rs`, `src/ui/`, `ui/`). All views share one model of the folder, which formats rows and asks for thumbnails only when they become visible. What is typed into the sidebar is kept by the controller together with the files it is meant for, and saved before the selection changes. Results that arrive after the user has moved on are dropped, and refreshes wait while a cell is being edited.
 
+**Colours** (`ui/theme.slint`, `src/ui/theme.rs`). Every colour derives from five of the system's: background, surface, text, accent and error. Slint supplies them on Windows, macOS and through the desktop portal. `theme.rs` reads and watches the files of KDE and Noctalia, which have whole colour schemes, and keeps the accent colour visible against the background.
+
 * * *
 
 ## Known Gaps

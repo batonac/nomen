@@ -1,12 +1,12 @@
-import { CheckBox, ComboBox, LineEdit, Slider } from "std-widgets.slint";
-import { Bar, Theme, ToggleButton, ToolButton } from "theme.slint";
+import { CheckBox, ComboBox, LineEdit, Palette, Slider } from "std-widgets.slint";
+import { Bar, SystemColors, Theme, ToggleButton, ToolButton } from "theme.slint";
 import { Breadcrumb, Segment } from "breadcrumb.slint";
 import { ColumnData, Grid } from "grid.slint";
 import { RowData, ViewMode } from "files.slint";
 import { ColumnView, GalleryView, IconView, PaneData, PaneRow, QuickLook } from "views.slint";
 import { ChipData, DetailData, FieldData, Info, Sidebar } from "sidebar.slint";
 
-export { ChipData, ColumnData, DetailData, FieldData, Info, PaneData, PaneRow, RowData, Segment, ViewMode }
+export { ChipData, ColumnData, DetailData, FieldData, Info, PaneData, PaneRow, Palette, RowData, Segment, SystemColors, Theme, ViewMode }
 
 // A name for each mode, its icon and its shortcut, which is its place here.
 struct Mode {
@@ -24,6 +24,9 @@ export component AppWindow inherits Window {
     min-height: 320px;
     background: Theme.background;
     default-font-size: Theme.font-size;
+
+    property <brush> widget-accent: Palette.accent-background;
+    changed widget-accent => { Theme.accent-changed(); }
 
     // ─── Location ───
     in property <string> folder;

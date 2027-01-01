@@ -79,6 +79,21 @@ tag of a column Nomen says so; tick *Sidecar file* when adding an XMP column to 
 `<file>.xmp` instead. `user:` columns are stored as extended attributes named
 `user.nomen.*`.
 
+### Colours
+
+Nomen follows the light or dark setting and the accent colour of the system, and
+changes with them while it is open:
+
+| System | Source |
+| --- | --- |
+| Windows, macOS | The system settings |
+| GNOME and other Linux desktops | The XDG desktop portal |
+| KDE Plasma | The whole colour scheme, from `kdeglobals`, or else the portal |
+| Noctalia 5 | The whole palette, from the files it writes for other applications |
+
+For Noctalia, turn on its GTK 3, GTK 4 or KDE colour scheme template (Settings →
+Templates). Without one Nomen only learns whether Noctalia is light or dark.
+
 ## How it is put together
 
 | | |
