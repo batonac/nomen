@@ -129,7 +129,7 @@ export component AppWindow inherits Window {
     in property <[string]> views;
     in-out property <bool> show-view-form;
     callback apply-preset(index: int);
-    callback add-column(label: string, tag: string, data-type: string, sidecar: bool) -> bool;
+    callback add-column(label: string, tag: string, data-type: string) -> bool;
     callback apply-view(name: string);
     callback save-view(name: string);
     callback delete-view(name: string);
@@ -343,12 +343,11 @@ export component AppWindow inherits Window {
                     width: 110px;
                     model: root.data-types;
                 }
-                sidecar := CheckBox { text: "Sidecar file"; }
                 add := ToolButton {
                     text: "Add";
                     primary: true;
                     clicked => {
-                        if root.add-column(label.text, tag.text, data-type.current-value, sidecar.checked) {
+                        if root.add-column(label.text, tag.text, data-type.current-value) {
                             label.text = "";
                             tag.text = "";
                         }

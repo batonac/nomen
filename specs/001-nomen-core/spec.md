@@ -143,10 +143,10 @@ Modern hardware, modern embedded databases, and modern metadata tooling make thi
 **so that** I can track information that no standard schema provides.
 
 **Acceptance Criteria**:
-- GIVEN I create a user-defined column, THEN I can choose its write destination: embedded XMP, XMP sidecar file, or xattr
+- GIVEN I create a user-defined column, THEN I can choose its write destination: a tag embedded in the file, or xattr
 - GIVEN I write a value to a user-defined field stored as xattr, THEN the xattr is set on the file using a namespaced key (e.g., `user.nomen.fieldname`)
-- GIVEN I write a value to a user-defined field stored as XMP sidecar, THEN a `.xmp` sidecar file is created or updated adjacent to the original file
-- GIVEN I move a file with a user-defined xattr value to a filesystem that does not support xattr, THEN Nomen warns me that the metadata may not transfer and offers to write it to an XMP sidecar instead
+- GIVEN I write any value, THEN no file is created next to the original: there are no sidecars
+- GIVEN I move a file with a user-defined xattr value to a filesystem that does not support xattr, THEN Nomen warns me that the metadata may not transfer
 
 ---
 
@@ -189,7 +189,7 @@ Modern hardware, modern embedded databases, and modern metadata tooling make thi
 - Every field can be typed into at once; Enter, Tab or a click elsewhere saves, Esc reverts
 - What was typed is only ever written to the files it was typed for
 - Several selected files are edited together and undone together; differing values are shown as such and are not overwritten unless something is entered
-- Every kind of file can be described, with a sidecar where the format has no room
+- Every kind of file can be described, natively where the format has room, including OpenDocument, Microsoft Office, PDF and PostScript, and with extended attributes only where it has not
 
 ### US-12 — Places
 **As a** file manager user,  

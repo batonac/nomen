@@ -1,11 +1,10 @@
-//! File operations. All of them refuse to overwrite anything, and take a
-//! file's XMP sidecar along. These functions block.
+//! File operations. All of them refuse to overwrite anything, and block.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::metadata::{copy_xattrs, sidecar_path};
+use crate::metadata::copy_xattrs;
 
 pub type OpResult<T> = Result<T, String>;
 
@@ -49,15 +48,7 @@ pub fn copy_into(path: &Path, folder: &Path) -> OpResult<PathBuf> {
 
 /// Move files to the desktop's trash.
 pub fn trash(paths: &[PathBuf]) -> OpResult<()> {
-    let mut all = Vec::new();
-    for path in paths {
-        all.push(path.clone());
-        let sidecar = sidecar_path(path);
-        if exists(&sidecar) && !paths.contains(&sidecar) {
-            all.push(sidecar);
-        }
-    }
-    trash::delete_all(&all).map_err(|e| format!("Cannot move to the trash: {e}"))
+    trash::delete_all(paths).map_err(|e| format!("Cannot move to the trash: {e}"))
 }
 
 pub fn open(path: &Path) -> OpResult<()> {
@@ -80,19 +71,12 @@ fn destination(path: &Path, folder: &Path) -> OpResult<PathBuf> {
     Ok(folder.join(name))
 }
 
-/// Apply `op` to a file and its sidecar, if neither target is taken.
+/// Apply `op` to a file, if the target is not taken.
 fn relocate(from: &Path, to: &Path, op: impl Fn(&Path, &Path) -> io::Result<()>) -> OpResult<()> {
-    let sidecar = sidecar_path(from);
-    let has_sidecar = sidecar.is_file();
-    for target in [Some(to.to_owned()), has_sidecar.then(|| sidecar_path(to))].iter().flatten() {
-        if exists(target) {
-            return Err(explain(target, "already exists"));
-        }
+    if exists(to) {
+        return Err(explain(to, "already exists"));
     }
     op(from, to).map_err(|e| explain(from, e))?;
-    if has_sidecar {
-        op(&sidecar, &sidecar_path(to)).map_err(|e| explain(&sidecar, e))?;
-    }
     Ok(())
 }
 
@@ -155,18 +139,17 @@ mod tests {
     fn setup() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("a.txt"), "a").unwrap();
-        fs::write(dir.path().join("a.txt.xmp"), "sidecar").unwrap();
         fs::create_dir(dir.path().join("sub")).unwrap();
         let root = dir.path().to_owned();
         (dir, root)
     }
 
     #[test]
-    fn rename_takes_the_sidecar_along() {
+    fn renamed_files_stay_in_their_folder() {
         let (_dir, root) = setup();
         let new = rename(&root.join("a.txt"), "b.txt").unwrap();
         assert_eq!(new, root.join("b.txt"));
-        assert!(root.join("b.txt.xmp").exists() && !root.join("a.txt.xmp").exists());
+        assert!(new.exists() && !root.join("a.txt").exists());
     }
 
     #[test]

@@ -41,10 +41,8 @@ impl App {
     }
 
     async fn add_columns(&self, tags: &[(&str, DataType)]) -> Vec<Column> {
-        let specs: Vec<_> = tags
-            .iter()
-            .map(|(tag, kind)| ColumnSpec::from_tag("", tag, *kind, false).unwrap())
-            .collect();
+        let specs: Vec<_> =
+            tags.iter().map(|(tag, kind)| ColumnSpec::from_tag("", tag, *kind).unwrap()).collect();
         let columns = self.engine.db().save_columns(&specs).await.unwrap();
         let ids: Vec<_> = columns.iter().map(|c| c.id).collect();
         self.engine.db().set_folder_columns(&self.folder, &ids).await.unwrap();
@@ -146,19 +144,20 @@ async fn impossible_edits_are_reported_and_reverted() {
 async fn renaming_waits_for_edits_being_written() {
     let mut app = App::start().await;
     app.open_and_index().await;
-    let title = ColumnSpec::from_tag("", "XMP:Title", DataType::Text, true).unwrap();
-    let mut path = app.path("plain.txt");
+    let folder = app.folder.clone();
+    let title = ColumnSpec::from_tag("", "XMP:Title", DataType::Text).unwrap();
+    let mut path = app.path("photo.jpg");
+    let count = || fs::read_dir(&folder).unwrap().count();
+    let before = count();
     for i in 0..30 {
         app.engine.edit(vec![path.clone()], &title, &format!("Title {i}")).await.unwrap();
         // At a different point of the write each time.
         sleep(Duration::from_millis(i % 6)).await;
-        path = app.engine.rename(&path, &format!("name {i}.txt")).await.unwrap();
+        path = app.engine.rename(&path, &format!("name {i}.jpg")).await.unwrap();
     }
     app.engine.settle().await.unwrap();
     assert_eq!(on_disk(&path, "Title").as_deref(), Some("Title 29"));
-    let count = fs::read_dir(&app.folder).unwrap().flatten();
-    let sidecars = count.filter(|e| e.path().extension().is_some_and(|e| e == "xmp")).count();
-    assert_eq!(sidecars, 1, "one was left behind");
+    assert_eq!(count(), before, "one was left behind");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -170,7 +169,7 @@ async fn unfinished_edits_resume_after_a_restart() {
     {
         // Queue an edit without an engine running to carry it out.
         let db = nomen::db::Db::open(&dir.path().join("data")).await.unwrap();
-        let column = ColumnSpec::from_tag("", "XMP:Title", DataType::Text, false).unwrap();
+        let column = ColumnSpec::from_tag("", "XMP:Title", DataType::Text).unwrap();
         let file = nomen::index::stat(&path).unwrap();
         db.queue_edits(&[(file, column.clone(), Some("Survivor".into()))]).await.unwrap();
     }

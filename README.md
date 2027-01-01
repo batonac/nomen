@@ -95,7 +95,15 @@ until you open them.
   and removed from what each file has already.
 - The fields depend on the kind of file, and Nomen picks the tag that other
   programs read: an artist goes into ID3 in an MP3 and into XMP in a photo.
-  Formats that can't hold metadata get a sidecar file, `<file>.xmp`.
+  OpenDocument and Microsoft Office files get the title, author, description and
+  tags that LibreOffice and Office show as the document's properties. PDF and
+  PostScript get them both as XMP and in their own older form.
+- Nomen never puts files next to yours. What a format has no room for, such as
+  the title of a text file or the rating of an office document, becomes an
+  extended attribute, and the sidebar says so: it stays behind when the file is
+  sent by mail or copied to a drive that doesn't support them.
+- Documents that are signed, protected with a password or open in another
+  program are left alone.
 - **Add a field** keeps a tag of your choice in the sidebar for good. So does
   clicking a blue name under **All metadata**.
 
@@ -111,9 +119,10 @@ until you open them.
   the current one.
 
 Values are written into the files themselves. Where a format has no room for the
-tag of a column Nomen says so; tick *Sidecar file* when adding an XMP column to keep it in
-`<file>.xmp` instead. `user:` columns are stored as extended attributes named
-`user.nomen.*`.
+tag of a column Nomen says so. `user:` columns work for every file and are stored
+as extended attributes named `user.nomen.*`. Saving changes the modification date
+of office documents, PDF and PostScript, but not that of photos, music and
+videos.
 
 ### Colours
 
@@ -176,7 +185,7 @@ resize it. The buttons follow the system:
 | `src/fields.rs` | Which fields the sidebar offers, and the tag for each |
 | `src/preview.rs` | Thumbnails and larger previews |
 | `src/thumbnailer.rs` | Thumbnails made by the system |
-| `src/metadata.rs` | Embedded tags, sidecars and extended attributes |
+| `src/metadata.rs` | Embedded tags and extended attributes; office documents, PDF and PostScript |
 
 The database runs in Turso's MVCC mode. Indexers, the file writer and the UI
 each write in their own `BEGIN CONCURRENT` transaction instead of queueing for a

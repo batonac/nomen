@@ -106,13 +106,11 @@ impl Controller {
             }
             match tags {
                 Ok(tags) => {
-                    let targets =
-                        files.into_iter().zip(tags).map(|((path, kind), (tags, sidecar))| Target {
-                            path,
-                            kind,
-                            tags,
-                            has_sidecar: sidecar,
-                        });
+                    let targets = files.into_iter().zip(tags).map(|((path, kind), tags)| Target {
+                        path,
+                        kind,
+                        tags,
+                    });
                     this.show_info(targets.collect());
                 }
                 Err(e) => this.fail(format!("{e:#}")),
@@ -209,6 +207,7 @@ impl Controller {
                     kind: line.data_type.as_str().into(),
                     value: value.into(),
                     mixed,
+                    outside: line.outside,
                     chips: ModelRc::new(VecModel::from_iter(chips.into_iter().map(chip))),
                     removable: own.iter().any(|f| line.is_about(f)),
                 }
@@ -438,10 +437,10 @@ impl Controller {
 
 fn own_field(tag: &str) -> Result<ColumnSpec, String> {
     let label = tag.trim().rsplit(':').next().unwrap_or_default();
-    let field = ColumnSpec::from_tag(label, tag, DataType::Text, false)?;
+    let field = ColumnSpec::from_tag(label, tag, DataType::Text)?;
     let probe =
         Tag { namespace: field.namespace.clone(), key: field.key.clone(), value: String::new() };
-    match crate::fields::column_for_tag(&probe, Path::new("a.jpg"), false) {
+    match crate::fields::column_for_tag(&probe, Path::new("a.jpg")) {
         Some(_) => Ok(field),
         None => Err(format!("{} describes the contents and can't be edited", tag.trim())),
     }

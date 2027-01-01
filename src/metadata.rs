@@ -1,8 +1,12 @@
-//! Reading and writing the metadata stored with files: embedded tags, XMP
-//! sidecars and extended attributes.
+//! Reading and writing the metadata stored in files and, for what a format has
+//! no room for, in their extended attributes.
 //!
 //! Embedded tags are handled by `exiftool-rs`, a Rust port of ExifTool that
-//! runs in-process. All functions here block.
+//! runs in-process. It can't write to office documents, which [`documents`]
+//! does. All functions here block.
+
+pub mod documents;
+mod pages;
 
 use std::collections::HashSet;
 use std::fs;
@@ -16,21 +20,6 @@ use crate::model::{Tag, TagWrite, USER_NAMESPACE, WriteDest, split_tags};
 
 /// Prefix of the extended attributes that hold user-defined fields.
 const XATTR_PREFIX: &str = "user.nomen.";
-
-const EMPTY_XMP: &str = "<?xpacket begin='\u{feff}' id='W5M0MpCehiHzreSzNTczkc9d'?>
-<x:xmpmeta xmlns:x='adobe:ns:meta/'>
-<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>
-</rdf:RDF>
-</x:xmpmeta>
-<?xpacket end='w'?>
-";
-
-/// `photo.jpg` keeps its sidecar metadata in `photo.jpg.xmp`.
-pub fn sidecar_path(path: &Path) -> PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(".xmp");
-    name.into()
-}
 
 /// A pool of metadata engines. Each one is used by a single thread at a time
 /// and keeps its parsed tag tables between files, which makes reuse cheap.
@@ -54,27 +43,28 @@ impl Metadata {
         result
     }
 
-    /// Every tag of `path`, from all three places. A file whose format is
+    /// Every tag of `path`, from both places. A file whose format is
     /// damaged or unknown simply has fewer tags.
     pub fn read(&self, path: &Path) -> Vec<Tag> {
         let mut tags = Vec::new();
-        let sidecar = sidecar_path(path);
-        if sidecar.is_file() {
-            // A sidecar that cannot be parsed should not hide the file's own
-            // tags.
-            let found = self.extract(&sidecar).unwrap_or_default();
-            tags.extend(found.into_iter().filter(|t| t.namespace == "XMP"));
-        }
         tags.extend(read_user_fields(path));
         // Reading a pipe or device could block forever.
         if fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0) {
-            tags.extend(self.extract(path).unwrap_or_default());
+            let found = self.extract(path).unwrap_or_default();
+            match documents::read(path) {
+                Some(properties) => {
+                    tags.extend(properties);
+                    tags.extend(found.into_iter().filter_map(other_property));
+                }
+                None => tags.extend(found),
+            }
         }
 
-        // The first value of a tag wins: the sidecar's over the embedded one,
-        // and the main image's over its thumbnail's.
+        // The first value of a tag wins: the main image's over its
+        // thumbnail's.
         let mut seen = HashSet::new();
         tags.retain(|t| seen.insert((t.namespace.clone(), t.key.clone())));
+        pages::fill_in(&mut tags);
         tags
     }
 
@@ -100,30 +90,18 @@ impl Metadata {
         if dest == WriteDest::Xattr {
             return writes.iter().map(|w| write_user_field(path, w)).collect();
         }
-        let apply = |writes: &[TagWrite]| match dest {
-            WriteDest::Sidecar => self.write_sidecar(path, writes),
-            _ => self.write_embedded(path, writes),
-        };
+        if documents::is_document(path) {
+            return write_document(path, writes);
+        }
         // Usually everything fits in one rewrite of the file. Otherwise go
         // one by one to find out which of the writes is at fault.
-        match apply(writes) {
+        match self.write_embedded(path, writes) {
             Ok(()) => vec![Ok(()); writes.len()],
             Err(error) if writes.len() == 1 => vec![Err(error)],
-            Err(_) => writes.iter().map(|w| apply(std::slice::from_ref(w))).collect(),
+            Err(_) => {
+                writes.iter().map(|w| self.write_embedded(path, std::slice::from_ref(w))).collect()
+            }
         }
-    }
-
-    fn write_sidecar(&self, path: &Path, writes: &[TagWrite]) -> Result<(), String> {
-        let sidecar = sidecar_path(path);
-        let existed = sidecar.exists();
-        if !existed {
-            fs::write(&sidecar, EMPTY_XMP).map_err(|e| describe(&sidecar, &e))?;
-        }
-        let result = self.write_embedded(&sidecar, writes);
-        if result.is_err() && !existed {
-            let _ = fs::remove_file(&sidecar);
-        }
-        result
     }
 
     /// Rewrite `path` with the new tags. The new version is completed next to
@@ -132,11 +110,12 @@ impl Metadata {
     fn write_embedded(&self, path: &Path, writes: &[TagWrite]) -> Result<(), String> {
         // Edit what a symlink points to rather than replacing the link.
         let target = fs::canonicalize(path).map_err(|e| describe(path, &e))?;
-        let parent = target.parent().ok_or("The file has no parent folder")?;
-        let name = target.file_name().unwrap_or_default().to_string_lossy();
-        let temp = TempFile(parent.join(format!(".nomen-{}-{name}", std::process::id())));
-        // Left over from a crash, if it exists at all.
-        let _ = fs::remove_file(&temp.0);
+        let temp = TempFile::beside(&target);
+        let pages = pages::format(&target);
+        let writes = &pages::with_twins(pages, writes)[..];
+        if pages.is_some_and(|format| format.is_signed(&target)) {
+            return Err(SIGNED.into());
+        }
 
         let (written, warnings) = self.with_engine(|engine| {
             for write in writes {
@@ -160,30 +139,89 @@ impl Metadata {
         let before = self.extract(&target).unwrap_or_default();
         let after = if changed == 0 { before.clone() } else { self.extract(&temp.0)? };
         if let Some(lost) = writes.iter().find(|w| !took_effect(w, &before, &after)) {
-            let hint = match lost.namespace.as_str() {
-                "XMP" => "; use a column that keeps it in a sidecar file instead",
-                _ => "",
-            };
-            return Err(format!(
-                "{}:{} cannot be changed in this kind of file{hint}",
-                lost.namespace, lost.key
-            ));
+            return Err(no_room(lost));
         }
         if changed == 0 {
             return Ok(());
         }
-        let keep = || -> io::Result<()> {
-            let original = fs::metadata(&target)?;
-            copy_xattrs(&target, &temp.0)?;
-            fs::set_permissions(&temp.0, original.permissions())?;
-            fs::File::options()
-                .write(true)
-                .open(&temp.0)
-                .and_then(|f| f.set_modified(original.modified()?))?;
-            fs::rename(&temp.0, &target)
+        // A picture or song itself is the same as before, and often sorted by
+        // its date. Documents get a new one from every program.
+        let keep_time = || -> io::Result<()> {
+            let modified = fs::metadata(&target)?.modified()?;
+            fs::File::options().write(true).open(&temp.0)?.set_modified(modified)
         };
-        keep().map_err(|e| describe(path, &e))
+        let keep = if pages.is_some() { Ok(()) } else { keep_time() };
+        keep.and_then(|()| temp.replace(&target)).map_err(|e| describe(path, &e))
     }
+}
+
+const SIGNED: &str = "The document is signed, and changing it would break the signature";
+
+fn no_room(write: &TagWrite) -> String {
+    format!(
+        "{}:{} cannot be changed in this kind of file; a user:{} column can describe any file",
+        write.namespace,
+        write.key,
+        write.key.to_lowercase()
+    )
+}
+
+fn write_document(path: &Path, writes: &[TagWrite]) -> Vec<Result<(), String>> {
+    let possible = |w: &TagWrite| w.namespace == "XMP" && documents::KEYS.contains(&w.key.as_str());
+    let all: Vec<TagWrite> = writes.iter().filter(|w| possible(w)).cloned().collect();
+    let outcome = if all.is_empty() { Ok(()) } else { rewrite_document(path, &all) };
+    let result = |w: &TagWrite| if possible(w) { outcome.clone() } else { Err(no_room(w)) };
+    writes.iter().map(result).collect()
+}
+
+/// As with any program that saves a document, its time of modification changes.
+fn rewrite_document(path: &Path, writes: &[TagWrite]) -> Result<(), String> {
+    let target = fs::canonicalize(path).map_err(|e| describe(path, &e))?;
+    if let Some(lock) = lock_file(&target) {
+        return Err(format!(
+            "The document is open in another program. Close it first, or if it isn't open, \
+             delete {}",
+            lock.display()
+        ));
+    }
+    let temp = TempFile::beside(&target);
+    documents::write(&target, &temp.0, writes)?;
+    let after = documents::read(&temp.0).ok_or("The new version of the document is damaged")?;
+    for write in writes {
+        let found = after.iter().any(|t| t.key == write.key);
+        if found != write.value.as_ref().is_some_and(|v| !v.trim().is_empty()) {
+            return Err(format!("{} could not be written to the document", write.key));
+        }
+    }
+    temp.replace(&target).map_err(|e| describe(path, &e))
+}
+
+/// What LibreOffice or Microsoft Office leave next to a document while it is
+/// open. Saving it there would undo our changes.
+fn lock_file(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?.to_str()?;
+    // Word replaces the start of longer names.
+    let cut: String = name.chars().skip(2).collect();
+    [format!(".~lock.{name}#"), format!("~${name}"), format!("~${cut}")]
+        .into_iter()
+        .map(|lock| path.with_file_name(lock))
+        .find(|lock| lock.exists())
+}
+
+/// A tag of an office document that isn't one of its [`documents::KEYS`],
+/// under a name that can't be confused with them.
+fn other_property(mut tag: Tag) -> Option<Tag> {
+    if !matches!(tag.namespace.as_str(), "XMP" | "XML") {
+        return Some(tag);
+    }
+    match tag.key.as_str() {
+        "Title" | "Description" | "Initial-creator" | "Keyword" | "Keywords" => return None,
+        // In OpenDocument; the other format has the author here.
+        "Creator" => tag.key = "LastSavedBy".into(),
+        "Subject" => tag.key = "Topic".into(),
+        _ => {}
+    }
+    Some(tag)
 }
 
 /// Whether `write` shows in the tags of the new version of a file. Values may
@@ -202,6 +240,23 @@ fn took_effect(write: &TagWrite, before: &[Tag], after: &[Tag]) -> bool {
 
 /// Removes the file, if it is still there, when dropped.
 struct TempFile(PathBuf);
+
+impl TempFile {
+    fn beside(target: &Path) -> Self {
+        let name = target.file_name().unwrap_or_default().to_string_lossy();
+        let temp = target.with_file_name(format!(".nomen-{}-{name}", std::process::id()));
+        // Left over from a crash, if it exists at all.
+        let _ = fs::remove_file(&temp);
+        Self(temp)
+    }
+
+    /// Take the place of `target`, with its attributes and permissions.
+    fn replace(&self, target: &Path) -> io::Result<()> {
+        copy_xattrs(target, &self.0)?;
+        fs::set_permissions(&self.0, fs::metadata(target)?.permissions())?;
+        fs::rename(&self.0, target)
+    }
+}
 
 impl Drop for TempFile {
     fn drop(&mut self) {
@@ -235,7 +290,8 @@ fn write_user_field(path: &Path, write: &TagWrite) -> Result<(), String> {
     };
     result.map_err(|e| match e.kind() {
         io::ErrorKind::Unsupported => {
-            "This filesystem does not support extended attributes; use an XMP column instead"
+            "There is no room for this in the file, and the filesystem does not support extended \
+             attributes"
                 .to_owned()
         }
         _ => describe(path, &e),
@@ -373,21 +429,6 @@ mod tests {
         Metadata::default().write(&link, WriteDest::Embedded, &[set("XMP:Title", "T")]);
         assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
         assert_eq!(get(&path, "XMP:Title").as_deref(), Some("T"));
-    }
-
-    #[test]
-    fn sidecars_leave_the_file_alone_and_take_precedence() {
-        let (_dir, path) = fixture("plain.txt");
-        let before = fs::read(&path).unwrap();
-        let engine = Metadata::default();
-        for title in ["First", "Second"] {
-            let result = engine.write(&path, WriteDest::Sidecar, &[set("XMP:Title", title)]);
-            assert_eq!(result, [Ok(())]);
-            assert_eq!(get(&path, "XMP:Title").as_deref(), Some(title));
-        }
-        assert_eq!(fs::read(&path).unwrap(), before);
-        let sidecar = fs::read_to_string(sidecar_path(&path)).unwrap();
-        assert!(sidecar.starts_with("<?xpacket") && sidecar.contains("Second"));
     }
 
     #[test]

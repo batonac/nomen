@@ -13,7 +13,6 @@ pub struct Target {
     pub path: String,
     pub kind: FileKind,
     pub tags: Vec<Tag>,
-    pub has_sidecar: bool,
 }
 
 impl Target {
@@ -36,6 +35,9 @@ impl Target {
 pub struct FieldLine {
     pub label: String,
     pub data_type: DataType,
+    /// Kept in an extended attribute for want of a place in the file, so that
+    /// it can get lost when the file is sent elsewhere.
+    pub outside: bool,
     /// Where the value is kept, for each of the targets.
     columns: Vec<ColumnSpec>,
 }
@@ -76,13 +78,19 @@ impl Inspector {
         let mut lines: Vec<FieldLine> = fields_for(first.kind)
             .iter()
             .filter(|f| targets.iter().all(|t| fields_for(t.kind).contains(f)))
-            .map(|&field| FieldLine {
-                label: field.label(if same_kind { first.kind } else { FileKind::Other }).to_owned(),
-                data_type: field.data_type(),
-                columns: targets
-                    .iter()
-                    .map(|t| column_for(field, Path::new(&t.path), t.kind, t.has_sidecar))
-                    .collect(),
+            .map(|&field| {
+                let kind = if same_kind { first.kind } else { FileKind::Other };
+                let place = |t: &Target| column_for(field, Path::new(&t.path), t.kind);
+                let columns: Vec<ColumnSpec> = targets.iter().map(place).collect();
+                let outside = |(t, c): (&Target, &ColumnSpec)| {
+                    t.kind != FileKind::Folder && c.write_dest == WriteDest::Xattr
+                };
+                FieldLine {
+                    label: field.label(kind).to_owned(),
+                    data_type: field.data_type(),
+                    outside: targets.iter().zip(&columns).any(outside),
+                    columns,
+                }
             })
             .collect();
         for column in extra {
@@ -92,26 +100,17 @@ impl Inspector {
                 key: column.key.clone(),
                 value: String::new(),
             };
-            let editable = column_for_tag(&tag, Path::new(""), false).is_some();
+            let editable =
+                targets.iter().all(|t| column_for_tag(&tag, Path::new(&t.path)).is_some());
             let shown = lines.iter().any(|l| l.is_about(column));
             // Folders have room for nothing but attributes of their own.
             let folders = targets.iter().any(|t| t.kind == FileKind::Folder);
             if editable && !shown && (!folders || column.namespace == USER_NAMESPACE) {
-                let place = |t: &Target| {
-                    let here = column_for_tag(&tag, Path::new(&t.path), t.has_sidecar);
-                    let dest = here.map_or(column.write_dest, |c| c.write_dest);
-                    // Whoever chose a sidecar meant it.
-                    let dest = if column.write_dest == WriteDest::Embedded {
-                        dest
-                    } else {
-                        column.write_dest
-                    };
-                    ColumnSpec { write_dest: dest, ..column.clone() }
-                };
                 lines.push(FieldLine {
                     label: column.label.clone(),
                     data_type: column.data_type,
-                    columns: targets.iter().map(place).collect(),
+                    outside: false,
+                    columns: vec![column.clone(); targets.len()],
                 });
             }
         }
@@ -210,7 +209,7 @@ impl Inspector {
             .tags
             .iter()
             .find(|t| name.split_once(':').is_some_and(|(n, k)| t.namespace == n && t.key == k))?;
-        column_for_tag(tag, Path::new(&target.path), target.has_sidecar)
+        column_for_tag(tag, Path::new(&target.path))
     }
 }
 
@@ -225,7 +224,7 @@ mod tests {
             value: v.into(),
         };
         let tags = tags.iter().map(tag).collect();
-        Target { path: path.into(), kind, tags, has_sidecar: false }
+        Target { path: path.into(), kind, tags }
     }
 
     fn line(inspector: &Inspector, label: &str) -> usize {
@@ -267,7 +266,7 @@ mod tests {
 
     #[test]
     fn extra_columns_are_offered_once_and_only_if_editable() {
-        let spec = |tag| ColumnSpec::from_tag("", tag, DataType::Text, false).unwrap();
+        let spec = |tag| ColumnSpec::from_tag("", tag, DataType::Text).unwrap();
         let photo = target("/a.jpg", FileKind::Image, &[]);
         let extra = [spec("XMP:Title"), spec("user:project"), spec("Composite:Duration")];
         let one = Inspector::new(vec![photo], &extra);

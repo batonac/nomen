@@ -13,7 +13,7 @@ use std::sync::Arc;
 use tokio::task::{JoinSet, spawn_blocking};
 
 use crate::db::{Db, split_path};
-use crate::metadata::{Metadata, sidecar_path};
+use crate::metadata::Metadata;
 use crate::model::{FileEntry, FileKind};
 
 /// Files extracted and committed together.
@@ -21,13 +21,15 @@ const BATCH: usize = 24;
 /// Batches in flight at once, each in its own concurrent transaction.
 const WORKERS: usize = 4;
 
+/// Part of the signatures. Change it to have all files read again, when that
+/// gives other tags than before.
+const READER: &str = "r2";
+
 /// Describe one file. `None` if it is gone, or its name is not valid Unicode.
 pub fn stat(path: &Path) -> Option<FileEntry> {
     let text = path.to_str()?;
     let meta = fs::metadata(path).or_else(|_| fs::symlink_metadata(path)).ok()?;
     let (parent, filename) = split_path(text);
-    let sidecar =
-        fs::metadata(sidecar_path(path)).map(|m| change_time(&m).iter().sum()).unwrap_or(0_i64);
     let [seconds, nanoseconds] = change_time(&meta);
     Some(FileEntry {
         path: text.to_owned(),
@@ -39,7 +41,7 @@ pub fn stat(path: &Path) -> Option<FileEntry> {
         // ctime moves with the content but also with extended attributes,
         // which leave mtime alone.
         signature: format!(
-            "{}:{seconds}.{nanoseconds}:{}:{sidecar}",
+            "{}:{seconds}.{nanoseconds}:{}:{READER}",
             file_number(&meta),
             meta.len()
         ),
@@ -89,8 +91,7 @@ fn file_number(meta: &fs::Metadata) -> u64 {
     since.unwrap_or_default().as_secs()
 }
 
-/// The visible files directly in `folder`. Sidecars belong to the file they
-/// describe and only show up if that is missing.
+/// The visible files directly in `folder`.
 pub fn scan(folder: &Path) -> io::Result<Vec<FileEntry>> {
     let mut files = Vec::new();
     for entry in fs::read_dir(folder)? {
@@ -99,8 +100,6 @@ pub fn scan(folder: &Path) -> io::Result<Vec<FileEntry>> {
             files.extend(stat(&entry.path()));
         }
     }
-    let paths: HashSet<String> = files.iter().map(|f: &FileEntry| f.path.clone()).collect();
-    files.retain(|f| f.path.strip_suffix(".xmp").is_none_or(|of| !paths.contains(of)));
     Ok(files)
 }
 

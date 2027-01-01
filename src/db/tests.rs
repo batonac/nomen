@@ -35,7 +35,7 @@ fn tag(name: &str, value: &str) -> Tag {
 }
 
 fn title() -> ColumnSpec {
-    ColumnSpec::from_tag("Title", "XMP:Title", DataType::Text, false).unwrap()
+    ColumnSpec::from_tag("Title", "XMP:Title", DataType::Text).unwrap()
 }
 
 async fn title_of(db: &Db, path: &str) -> Option<String> {

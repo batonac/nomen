@@ -4,10 +4,11 @@
 //! "Title" is a different tag in a photo than in a song, and some formats
 //! have no room for it at all. Working that out is the application's job:
 //! [`column_for`] picks the tag that other programs are most likely to read,
-//! and falls back to a sidecar, or for folders to extended attributes.
+//! and only falls back to extended attributes where there is none.
 
 use std::path::Path;
 
+use crate::metadata::documents;
 use crate::model::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,6 +95,8 @@ enum Family {
     Id3,
     Vorbis,
     QuickTime,
+    /// Has properties for some fields, which are known by their XMP names.
+    Office,
     /// Nothing can be written into these. Raw photos could be, but every
     /// photo editor treats them as negatives and leaves them alone.
     Opaque,
@@ -103,21 +106,27 @@ fn family(path: &Path) -> Family {
     let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_lowercase();
     match extension.as_str() {
         "jpg" | "jpeg" | "png" | "webp" | "tif" | "tiff" => Family::Exif,
-        "gif" | "avif" | "pdf" => Family::Xmp,
+        "gif" | "avif" | "heic" | "heif" | "jp2" | "pdf" | "ai" | "ps" | "eps" | "epsf"
+        | "epsi" => Family::Xmp,
         "mp3" | "aiff" | "aif" => Family::Id3,
         "flac" | "ogg" | "opus" => Family::Vorbis,
         "mp4" | "m4v" | "m4a" | "mov" => Family::QuickTime,
+        _ if documents::is_document(path) => Family::Office,
         _ => Family::Opaque,
     }
 }
 
-fn holds_xmp(path: &Path) -> bool {
-    matches!(family(path), Family::Exif | Family::Xmp | Family::QuickTime)
+/// Whether there is room for this XMP tag.
+fn holds_xmp(path: &Path, key: &str) -> bool {
+    match family(path) {
+        Family::Exif | Family::Xmp | Family::QuickTime => true,
+        Family::Office => documents::KEYS.contains(&key),
+        _ => false,
+    }
 }
 
-/// The tag that `field` of the file at `path` is kept in. `has_sidecar`
-/// matters because what a sidecar says takes precedence over the file.
-pub fn column_for(field: Field, path: &Path, kind: FileKind, has_sidecar: bool) -> ColumnSpec {
+/// The tag that `field` of the file at `path` is kept in.
+pub fn column_for(field: Field, path: &Path, kind: FileKind) -> ColumnSpec {
     let spec = |namespace: &str, key: &str, write_dest| ColumnSpec {
         label: field.label(kind).to_owned(),
         namespace: namespace.to_owned(),
@@ -126,8 +135,9 @@ pub fn column_for(field: Field, path: &Path, kind: FileKind, has_sidecar: bool) 
         write_dest,
         width_px: 160,
     };
+    let attribute = spec(USER_NAMESPACE, &field.xmp_key().to_lowercase(), WriteDest::Xattr);
     if kind == FileKind::Folder {
-        return spec(USER_NAMESPACE, &field.xmp_key().to_lowercase(), WriteDest::Xattr);
+        return attribute;
     }
     let native = match (family(path), field) {
         (Family::Exif, DateTaken) => Some(("EXIF", "DateTimeOriginal")),
@@ -152,17 +162,18 @@ pub fn column_for(field: Field, path: &Path, kind: FileKind, has_sidecar: bool) 
     if let Some((namespace, key)) = native {
         return spec(namespace, key, WriteDest::Embedded);
     }
-    let dest =
-        if holds_xmp(path) && !has_sidecar { WriteDest::Embedded } else { WriteDest::Sidecar };
-    spec("XMP", field.xmp_key(), dest)
+    if holds_xmp(path, field.xmp_key()) {
+        return spec("XMP", field.xmp_key(), WriteDest::Embedded);
+    }
+    attribute
 }
 
 /// How to edit a tag that was found in the file at `path`, or `None` if it
 /// describes the contents and can't sensibly be changed.
-pub fn column_for_tag(tag: &Tag, path: &Path, has_sidecar: bool) -> Option<ColumnSpec> {
+pub fn column_for_tag(tag: &Tag, path: &Path) -> Option<ColumnSpec> {
     let dest = match tag.namespace.as_str() {
         USER_NAMESPACE => WriteDest::Xattr,
-        "XMP" if has_sidecar || !holds_xmp(path) => WriteDest::Sidecar,
+        "XMP" if !holds_xmp(path, &tag.key) => return None,
         "XMP" | "EXIF" | "IPTC" | "ID3" | "Vorbis" | "PDF" => WriteDest::Embedded,
         // Mostly the structure of the video itself.
         "QuickTime" if ["Title", "Artist", "Album", "Genre", "Comment"].contains(&&*tag.key) => {
@@ -195,6 +206,10 @@ mod tests {
             ("photo.jpg", FileKind::Image),
             ("audio.mp3", FileKind::Audio),
             ("document.pdf", FileKind::Document),
+            ("letter.odt", FileKind::Document),
+            ("letter.docx", FileKind::Document),
+            ("drawing.eps", FileKind::Image),
+            ("print.ps", FileKind::Document),
             ("plain.txt", FileKind::Document),
             ("clip.mkv", FileKind::Video),
             ("song.wav", FileKind::Audio),
@@ -205,14 +220,17 @@ mod tests {
             let path = dir.path().join(name);
             if kind == FileKind::Folder {
                 std::fs::create_dir(&path).unwrap();
+            } else if documents::is_document(&path) {
+                documents::samples::create(&path);
+            } else if name.ends_with("ps") {
+                std::fs::write(&path, "%!PS-Adobe-3.0\n%%EndComments\nshowpage\n%%EOF\n").unwrap();
             } else if fixtures.join(name).exists() {
                 std::fs::copy(fixtures.join(name), &path).unwrap();
             } else {
                 std::fs::write(&path, "stands in for a format nothing can be written to").unwrap();
             }
             for &field in fields_for(kind) {
-                let sidecar = crate::metadata::sidecar_path(&path).exists();
-                let column = column_for(field, &path, kind, sidecar);
+                let column = column_for(field, &path, kind);
                 let input = match field {
                     Tags => "sea, sun",
                     Rating => "4",
@@ -239,12 +257,5 @@ mod tests {
                 assert_eq!(Some(&found.value), value.as_ref(), "{name} {field:?}");
             }
         }
-    }
-
-    #[test]
-    fn a_sidecar_is_used_once_there_is_one() {
-        let column = |sidecar| column_for(Title, Path::new("/a.jpg"), FileKind::Image, sidecar);
-        assert_eq!(column(false).write_dest, WriteDest::Embedded);
-        assert_eq!(column(true).write_dest, WriteDest::Sidecar);
     }
 }

@@ -18,6 +18,8 @@ export struct FieldData {
     value: string,
     // The selected files differ.
     mixed: bool,
+    // Kept in an extended attribute, as the file has no room for it.
+    outside: bool,
     chips: [ChipData],
     // Added by the user, who can also remove it.
     removable: bool,
@@ -344,6 +346,13 @@ component FieldView inherits VerticalLayout {
             font-size: 11px;
             horizontal-stretch: 1;
             overflow: elide;
+        }
+        if root.field.outside: Text {
+            text: "extended attribute";
+            color: Theme.muted;
+            font-size: 11px;
+            font-italic: true;
+            horizontal-stretch: 0;
         }
         if root.field.removable: Text {
             width: 16px;

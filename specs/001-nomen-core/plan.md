@@ -36,7 +36,7 @@ ui/*.slint ── src/ui.rs (controller, UI thread)
               src/engine.rs ──────────┘
                  ├── src/index/     scan, watch, write-back
                  ├── src/fileops.rs rename, move, copy, trash
-                 ├── src/metadata.rs tags, sidecars, xattr
+                 ├── src/metadata.rs tags, documents, xattr
                  └── src/db.rs      Turso
 ```
 
@@ -44,9 +44,9 @@ ui/*.slint ── src/ui.rs (controller, UI thread)
 
 **Index** (`src/db.rs`, `src/index/`). Opening a folder lists it from disk at once, shows what the index already knows, and then extracts the files that have changed since. A watcher does the same for changes made by other programs. Each task writes in its own `BEGIN CONCURRENT` transaction and retries on conflict.
 
-**Fields and previews** (`src/fields.rs`, `src/preview.rs`). `fields.rs` decides which fields the sidebar offers for a kind of file and which tag holds each of them, falling back to a sidecar. `preview.rs` draws images, SVG, PDF and text or takes the picture contained in a file, and shares thumbnails through the freedesktop cache. `src/thumbnailer.rs` asks the system for the rest: installed thumbnailers on Linux, sandboxed with Bubblewrap where possible; the shell on Windows; Quick Look on macOS. The latter two are asked first, as they know everything Nomen does. A file that a Linux thumbnailer fails on is remembered in the cache until it changes.
+**Fields and previews** (`src/fields.rs`, `src/preview.rs`). `fields.rs` decides which fields the sidebar offers for a kind of file and which tag holds each of them, falling back to an extended attribute. There are no sidecar files. `preview.rs` draws images, SVG, PDF and text or takes the picture contained in a file, and shares thumbnails through the freedesktop cache. `src/thumbnailer.rs` asks the system for the rest: installed thumbnailers on Linux, sandboxed with Bubblewrap where possible; the shell on Windows; Quick Look on macOS. The latter two are asked first, as they know everything Nomen does. A file that a Linux thumbnailer fails on is remembered in the cache until it changes.
 
-**Write-back** (`src/index/writer.rs`). An edit changes the index and joins `write_queue` in one transaction. The writer combines the queued edits of a file into one rewrite. Afterwards the file is read again, so that a failed edit disappears from the index and the user is told. Edits left in the queue by a crash are completed at the next start. Writing a file and moving files exclude each other, so that sidecars stay with their files.
+**Write-back** (`src/index/writer.rs`). An edit changes the index and joins `write_queue` in one transaction. The writer combines the queued edits of a file into one rewrite. Afterwards the file is read again, so that a failed edit disappears from the index and the user is told. Edits left in the queue by a crash are completed at the next start. Writing a file and moving files exclude each other, so that no edit ends up in a file's old place.
 
 **Search** (`src/db.rs`). A trigram full-text index covers names (weight 4) and all metadata values (weight 1). Every term has to occur somewhere in the file's name or metadata.
 
