@@ -98,6 +98,9 @@ until you open them.
   OpenDocument and Microsoft Office files get the title, author, description and
   tags that LibreOffice and Office show as the document's properties. PDF and
   PostScript get them both as XMP and in their own older form.
+- EPUB books get them where e-readers look, and ratings where calibre does.
+  Separate several authors with semicolons. SVG drawings get the title and
+  description that browsers show, and the rest as Inkscape's document properties.
 - In MP4, MOV, Matroska, WebM and WAV only the tags are rewritten, and the video or
   sound is never loaded, however long it is. Tags about a single track, chapter or
   season of a Matroska file are left alone. Live recordings in Matroska or WebM

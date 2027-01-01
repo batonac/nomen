@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use crate::metadata::{documents, matroska};
+use crate::metadata::{documents, matroska, svg};
 use crate::model::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,6 +98,8 @@ enum Family {
     Matroska,
     /// Has properties for some fields, which are known by their XMP names.
     Office,
+    /// The same for a drawing.
+    Svg,
     /// Nothing can be written into these. Raw photos could be, but every
     /// photo editor treats them as negatives and leaves them alone.
     Opaque,
@@ -113,6 +115,7 @@ fn family(path: &Path) -> Family {
         "flac" | "ogg" | "oga" | "opus" => Family::Vorbis,
         "mp4" | "m4v" | "m4a" | "mov" | "3gp" => Family::QuickTime,
         "mkv" | "mka" | "webm" => Family::Matroska,
+        _ if svg::is_svg(path) => Family::Svg,
         _ if documents::is_document(path) => Family::Office,
         _ => Family::Opaque,
     }
@@ -122,7 +125,8 @@ fn family(path: &Path) -> Family {
 fn holds_xmp(path: &Path, key: &str) -> bool {
     match family(path) {
         Family::Exif | Family::Xmp | Family::QuickTime => true,
-        Family::Office => documents::KEYS.contains(&key),
+        Family::Office => documents::has_room(path, key),
+        Family::Svg => svg::is_key(key),
         _ => false,
     }
 }
@@ -224,6 +228,8 @@ mod tests {
             ("document.pdf", FileKind::Document),
             ("letter.odt", FileKind::Document),
             ("letter.docx", FileKind::Document),
+            ("book.epub", FileKind::Document),
+            ("drawing.svg", FileKind::Image),
             ("drawing.eps", FileKind::Image),
             ("print.ps", FileKind::Document),
             ("plain.txt", FileKind::Document),
@@ -244,6 +250,8 @@ mod tests {
                 documents::samples::create(&path);
             } else if name.contains(".m4") || name.contains(".mp4") {
                 std::fs::write(&path, mp4::samples::film(&["moov", "mdat"])).unwrap();
+            } else if svg::is_svg(&path) {
+                std::fs::write(&path, r#"<svg xmlns="http://www.w3.org/2000/svg"/>"#).unwrap();
             } else if name.contains(".mk") {
                 matroska::samples::create(&path);
             } else if name == "song.wav" {

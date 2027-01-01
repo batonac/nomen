@@ -1,25 +1,28 @@
 //! The properties that office documents keep about themselves, as shown by
 //! LibreOffice and Microsoft Office under "Properties" and "Info".
 //!
-//! Both formats are ZIP archives. OpenDocument has the properties in
-//! `meta.xml` and Office Open XML in `docProps/core.xml`. Only these are
-//! changed, and in them only what was asked for; the rest of the archive is
-//! copied as it is.
+//! E-books are made in much the same way, and are also read and written here.
+//!
+//! These formats are ZIP archives. OpenDocument has the properties in
+//! `meta.xml`, Office Open XML in `docProps/core.xml`, and [`epub`] says where.
+//! Only these are changed, and in them only what was asked for; the rest of the
+//! archive is copied as it is.
 
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
-use std::ops::Range;
 use std::path::Path;
 
 use roxmltree::{Document, Node};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+use super::epub;
+use super::xml::{apply, element, escape, insert, parse, text_of};
 use crate::model::{Tag, TagWrite, split_tags};
 
 /// The XMP tags under which the properties are known. "Subject" are the
 /// keywords, as in all other files.
-pub const KEYS: [&str; 4] = ["Title", "Creator", "Description", "Subject"];
+const KEYS: [&str; 4] = ["Title", "Creator", "Description", "Subject"];
 
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -36,6 +39,7 @@ type Archive = ZipArchive<BufReader<File>>;
 enum Format {
     OpenDocument,
     OpenXml,
+    Epub,
 }
 
 fn format(path: &Path) -> Option<Format> {
@@ -46,6 +50,7 @@ fn format(path: &Path) -> Option<Format> {
         }
         "docx" | "docm" | "dotx" | "dotm" | "xlsx" | "xlsm" | "xlsb" | "xltx" | "xltm" | "pptx"
         | "pptm" | "potx" | "potm" | "ppsx" | "ppsm" => Format::OpenXml,
+        "epub" => Format::Epub,
         _ => return None,
     })
 }
@@ -53,6 +58,20 @@ fn format(path: &Path) -> Option<Format> {
 /// Going by its name.
 pub fn is_document(path: &Path) -> bool {
     format(path).is_some()
+}
+
+/// Whether it is an e-book rather than an office document.
+pub fn is_book(path: &Path) -> bool {
+    format(path) == Some(Format::Epub)
+}
+
+/// Whether the document has room for this XMP tag.
+pub fn has_room(path: &Path, key: &str) -> bool {
+    match format(path) {
+        Some(Format::Epub) => epub::KEYS.contains(&key),
+        Some(_) => KEYS.contains(&key),
+        None => false,
+    }
 }
 
 impl Format {
@@ -79,6 +98,8 @@ impl Format {
             Self::OpenXml => {
                 Some(xml.root_element()).filter(|n| n.has_tag_name((CORE, "coreProperties")))
             }
+            // That does all of it.
+            Self::Epub => None,
         }
     }
 }
@@ -89,18 +110,21 @@ pub fn read(path: &Path) -> Option<Vec<Tag>> {
     let mut archive = open(path).ok()?;
     let part = find_part(&mut archive, format).ok()??;
     let text = read_part(&mut archive, &part).ok()?;
-    let xml = Document::parse(&text).ok()?;
+    if format == Format::Epub {
+        let tag =
+            |(key, value): (&str, String)| Tag { namespace: "XMP".into(), key: key.into(), value };
+        return Some(epub::read(&text)?.into_iter().map(tag).collect());
+    }
+    let xml = parse(&text).ok()?;
     let container = format.container(&xml)?;
     let tag = |key: &str| {
         let (namespace, _, name) = format.element(key)?;
         let values = container.children().filter(|n| n.has_tag_name((namespace, name)));
-        let values: Vec<String> = values
-            .map(|n| n.descendants().filter(Node::is_text).filter_map(|n| n.text()).collect())
-            .collect();
+        let values: Vec<String> = values.map(text_of).collect();
         let value = if key == "Subject" {
             values.iter().flat_map(|v| split_tags(v)).collect::<Vec<_>>().join(", ")
         } else {
-            values.into_iter().next()?.trim().to_owned()
+            values.into_iter().next()?
         };
         let tag = Tag { namespace: "XMP".into(), key: key.into(), value };
         (!tag.value.is_empty()).then_some(tag)
@@ -109,7 +133,7 @@ pub fn read(path: &Path) -> Option<Vec<Tag>> {
 }
 
 /// Write a new version of the document at `from` to `to`. All of `writes` have
-/// to be for one of [`KEYS`].
+/// to be for a tag that it [`has_room`] for.
 pub fn write(from: &Path, to: &Path, writes: &[TagWrite]) -> Result<(), String> {
     let format = format(from).ok_or("This is not an office document")?;
     let mut archive = open(from)?;
@@ -125,7 +149,11 @@ pub fn write(from: &Path, to: &Path, writes: &[TagWrite]) -> Result<(), String> 
         Some(new) => parts.swap_remove(new).1,
         None => read_part(&mut archive, &part)?,
     };
-    parts.push((part, change(&text, format, writes)?));
+    let new = match format {
+        Format::Epub => epub::change(&text, writes)?,
+        _ => change(&text, format, writes)?,
+    };
+    parts.push((part, new));
 
     let failed = |e: &dyn std::fmt::Display| format!("Cannot write the document: {e}");
     let file = File::options().write(true).create_new(true).open(to).map_err(|e| failed(&e))?;
@@ -182,6 +210,7 @@ fn refuse_protected(archive: &mut Archive, format: Format) -> Result<(), String>
             .file_names()
             .filter_map(Result::ok)
             .any(|name| name.to_lowercase().starts_with("_xmlsignatures/")),
+        Format::Epub => has(archive, "META-INF/signatures.xml"),
     };
     if signed {
         return Err(super::SIGNED.into());
@@ -198,6 +227,13 @@ fn refuse_protected(archive: &mut Archive, format: Format) -> Result<(), String>
 fn find_part(archive: &mut Archive, format: Format) -> Result<Option<String>, String> {
     if format == Format::OpenDocument {
         return Ok(has(archive, "meta.xml").then(|| "meta.xml".to_owned()));
+    }
+    if format == Format::Epub {
+        let part = epub::package(&read_part(archive, "META-INF/container.xml")?)?;
+        return match part {
+            Some(part) if has(archive, &part) => Ok(Some(part)),
+            _ => Err("The book is damaged: it has no details".to_owned()),
+        };
     }
     let text = read_part(archive, "_rels/.rels")?;
     let xml = parse(&text)?;
@@ -228,7 +264,7 @@ fn add_part(
         let xml = parse(&text)?;
         let mut edits = Vec::new();
         insert(&text, xml.root_element(), entry, &mut edits);
-        parts.push((name.to_owned(), apply(&text, edits)));
+        parts.push((name.to_owned(), apply(&text, edits)?));
         Ok(())
     };
     match format {
@@ -267,11 +303,8 @@ fn add_part(
             parts.push((name.into(), text));
             Ok(name.into())
         }
+        Format::Epub => Err("The book has no details".to_owned()),
     }
-}
-
-fn parse(text: &str) -> Result<Document<'_>, String> {
-    Document::parse(text).map_err(|e| format!("The document is damaged: {e}"))
 }
 
 /// Set the properties in the text of their part.
@@ -282,21 +315,16 @@ fn change(text: &str, format: Format, writes: &[TagWrite]) -> Result<String, Str
     for write in writes {
         let (namespace, prefix, name) =
             format.element(&write.key).ok_or("Documents have no such property")?;
-        let (open, close) = match container.lookup_prefix(namespace).filter(|p| !p.is_empty()) {
-            Some(known) => (format!("{known}:{name}"), format!("{known}:{name}")),
-            None => (
-                format!(r#"{prefix}:{name} xmlns:{prefix}="{namespace}""#),
-                format!("{prefix}:{name}"),
-            ),
-        };
         let value = write.value.as_deref().unwrap_or_default();
         let values = match (format, write.key.as_str()) {
             (Format::OpenDocument, "Subject") => split_tags(value),
             _ if value.is_empty() => Vec::new(),
             _ => vec![value],
         };
-        let mut new: String =
-            values.iter().map(|v| format!("<{open}>{}</{close}>", escape(v))).collect();
+        let mut new: String = values
+            .iter()
+            .map(|v| element(container, (namespace, prefix), name, &escape(v)))
+            .collect();
         for old in container.children().filter(|n| n.has_tag_name((namespace, name))) {
             edits.push((old.range(), std::mem::take(&mut new)));
         }
@@ -305,46 +333,7 @@ fn change(text: &str, format: Format, writes: &[TagWrite]) -> Result<String, Str
     if !added.is_empty() {
         insert(text, container, &added, &mut edits);
     }
-    Ok(apply(text, edits))
-}
-
-/// Add `new` at the end of `parent`.
-fn insert(text: &str, parent: Node, new: &str, edits: &mut Vec<(Range<usize>, String)>) {
-    let range = parent.range();
-    let source = &text[range.clone()];
-    if source.ends_with("/>") {
-        let name = source[1..].split([' ', '\t', '\r', '\n', '/', '>']).next().unwrap_or_default();
-        edits.push((range.end - 2..range.end, format!(">{new}</{name}>")));
-    } else if let Some(end) = source.rfind("</") {
-        edits.push((range.start + end..range.start + end, new.to_owned()));
-    }
-}
-
-/// `edits` must not overlap.
-fn apply(text: &str, mut edits: Vec<(Range<usize>, String)>) -> String {
-    edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
-    let mut text = text.to_owned();
-    for (range, new) in edits {
-        text.replace_range(range, &new);
-    }
-    text
-}
-
-fn escape(value: &str) -> String {
-    let mut escaped = String::with_capacity(value.len());
-    for c in value.chars() {
-        match c {
-            '&' => escaped += "&amp;",
-            '<' => escaped += "&lt;",
-            '>' => escaped += "&gt;",
-            '\r' => {}
-            '\n' | '\t' => escaped.push(c),
-            // XML has no way to write these.
-            c if c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}') => {}
-            c => escaped.push(c),
-        }
-    }
-    escaped
+    apply(text, edits)
 }
 
 #[cfg(test)]
@@ -379,8 +368,22 @@ pub mod samples {
         ("word/document.xml", "<document/>"),
     ];
 
+    const EPUB_PARTS: [(&str, &str); 4] = [
+        ("mimetype", "application/epub+zip"),
+        (
+            "META-INF/container.xml",
+            r#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0"><rootfiles><rootfile full-path="OEBPS/book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+        ),
+        (
+            "OEBPS/book.opf",
+            r#"<package xmlns="http://www.idpf.org/2007/opf" version="2.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf"><dc:title>Old</dc:title><dc:creator opf:role="aut" opf:file-as="Old, An">An Old</dc:creator><dc:language>en</dc:language></metadata></package>"#,
+        ),
+        ("OEBPS/one.xhtml", "<html/>"),
+    ];
+
     pub fn parts(path: &Path) -> Vec<(&'static str, &'static str)> {
         match format(path) {
+            Some(Format::Epub) => EPUB_PARTS.to_vec(),
             Some(Format::OpenDocument) => ODF_PARTS.to_vec(),
             _ => OPEN_XML_PARTS.to_vec(),
         }
@@ -453,7 +456,7 @@ mod tests {
 
     #[test]
     fn properties_are_written_into_the_document() {
-        for name in ["a.odt", "a.docx"] {
+        for name in ["a.odt", "a.docx", "a.epub"] {
             let (dir, path) = temp(name);
             samples::create(&path);
             let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_500_000_000);
@@ -473,13 +476,22 @@ mod tests {
                 let stored = entry.compression() == CompressionMethod::Stored;
                 assert_eq!(stored, part == "mimetype");
                 drop(entry);
-                if !matches!(part, "meta.xml" | "docProps/core.xml") {
+                if !matches!(part, "meta.xml" | "docProps/core.xml" | "OEBPS/book.opf") {
                     assert_eq!(read_part(&mut archive, part).unwrap(), text);
                 }
             }
 
-            save(&path, &ALL.map(|(k, _)| set(k, ""))).unwrap();
-            for (key, _) in ALL {
+            assert!(
+                !Metadata::default()
+                    .read(&path)
+                    .iter()
+                    .any(|t| { is_book(&path) && t.key == "LastSavedBy" })
+            );
+
+            // Books can't be without a title.
+            let without = &ALL[usize::from(is_book(&path))..];
+            save(&path, &without.iter().map(|(k, _)| set(k, "")).collect::<Vec<_>>()).unwrap();
+            for (key, _) in without {
                 assert_eq!(get(&path, key), None, "{name} {key}");
             }
         }
