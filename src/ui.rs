@@ -4,6 +4,7 @@
 
 mod frame;
 mod inspector;
+mod openers;
 mod places;
 mod rows;
 mod sidebar;
@@ -24,6 +25,7 @@ use slint::platform::Key;
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use tokio::sync::mpsc::UnboundedReceiver;
 
+use crate::apps::Apps;
 use crate::engine::{Clash, Engine, Event, Listing, Transfer};
 use crate::exchange::Exchange;
 use crate::model::*;
@@ -37,7 +39,7 @@ mod generated {
     #![allow(clippy::all, clippy::pedantic)]
     slint::include_modules!();
 }
-pub use generated::{AppWindow, Drag, FieldData, Info, PlaceList, ViewMode};
+pub use generated::{AppWindow, Drag, FieldData, Info, Openers, PlaceList, ViewMode};
 use generated::{ColumnData, RowData, Segment};
 
 const LAST_FOLDER: &str = "last_folder";
@@ -55,6 +57,7 @@ pub fn run(engine: Engine, events: UnboundedReceiver<Event>, folder: Option<Stri
     slint::set_xdg_app_id("nomen").context("Cannot set the application ID")?;
     let controller = Controller::start(window.clone_strong(), engine, events, folder);
     controller.follow_places(Places::detect());
+    controller.use_apps(Apps::detect());
     let _frame = frame::WindowFrame::follow(&window);
     let _theme = theme::SystemTheme::follow(&window);
     let result = window.run().context("The user interface failed");
@@ -148,6 +151,7 @@ pub struct Controller {
     /// To be selected as soon as they are listed.
     arriving: RefCell<HashSet<String>>,
 
+    openers: openers::OpenersState,
     places: RefCell<places::PlacesState>,
     /// Identifies the latest attempt at loading them.
     places_request: Cell<u64>,
@@ -221,6 +225,7 @@ impl Controller {
             held: Cell::default(),
             copies: Cell::default(),
             arriving: RefCell::default(),
+            openers: openers::OpenersState::default(),
             places: RefCell::default(),
             places_request: Cell::default(),
         });
@@ -328,6 +333,16 @@ impl Controller {
         on!(Info, on_remove_field, |this, line| this.remove_field(line));
         on!(Info, on_step, |this, by| this.step(by));
         on!(Info, on_leave, |this| this.window.invoke_focus_grid());
+
+        on!(on_background_menu, |this| {
+            this.deselect();
+            this.show_menu(false);
+        });
+        on!(Openers, on_open_with, |this, id| this.open_with(id.into()));
+        on!(Openers, on_ask, |this| this.ask_for_app());
+        on!(Openers, on_search, |this, text| this.search_apps(&text));
+        on!(Openers, on_choose, |this| this.choose_found());
+        on!(Openers, on_cancel, |this| this.close_chooser());
 
         on!(on_menu_open, |this| this.open_current());
         on!(on_menu_look, |this| this.toggle_quick_look());
@@ -776,6 +791,9 @@ impl Controller {
             }
         }
         self.sync_selection();
+        if secondary {
+            self.show_menu(true);
+        }
     }
 
     /// The button was released above the row where it was pressed.
@@ -908,6 +926,7 @@ impl Controller {
                 "c" => self.copy_files(false),
                 "x" => self.copy_files(true),
                 "v" => self.paste(),
+                "o" => self.ask_for_app(),
                 "r" => self.reload(),
                 "z" => self.undo(),
                 key => match Self::mode_for_key(key) {
@@ -1028,8 +1047,8 @@ impl Controller {
         let Some(row) = self.current() else { return };
         if row.is_folder() {
             self.navigate(row.path, None);
-        } else if let Err(e) = crate::fileops::open(Path::new(&row.path)) {
-            self.fail(e);
+        } else {
+            self.open_file(row.path.into());
         }
     }
 

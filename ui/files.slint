@@ -76,6 +76,16 @@ export component FileTouch inherits TouchArea {
     }
 }
 
+// The space beside the files.
+export component Background inherits TouchArea {
+    callback menu();
+    pointer-event(event) => {
+        if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+            root.menu();
+        }
+    }
+}
+
 export component CellText inherits Text {
     color: Theme.text;
     font-size: Theme.font-size;

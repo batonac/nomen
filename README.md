@@ -58,6 +58,7 @@ right shows a preview of the selected file and its metadata, which can be edited
 | Left, Right | Collapse or expand a folder in the list; leave or enter it in columns |
 | A letter or more | Go to the file with that name |
 | Enter, or double-click | Open (in the spreadsheet, double-click on the icon) |
+| Ctrl+O | Choose the program to open the selected files with |
 | Space | Quick Look: a preview as large as the window |
 | F2 | Rename, or edit the cell in the spreadsheet |
 | F9 | Show or hide the places on the left |
@@ -102,6 +103,19 @@ or drive, or onto a folder in the path. In a spreadsheet, drag them by their nam
 
 Dragging files out to other programs works on Wayland only; there, whether Ctrl
 and Shift count once the drag has begun is up to the compositor.
+
+### Opening files
+
+Enter and double-click open a file with the system's default program. Right-click
+and choose **Open With** for the others that can open it; with several files
+selected, the ones that can open all of them. **Other…** or Ctrl+O shows every
+program, and can change the default, which then counts everywhere:
+
+| System | Programs and defaults |
+| --- | --- |
+| Linux | The desktop entries and `mimeapps.list` that all desktops share |
+| Windows | The associations that Explorer uses, and the system's own dialog |
+| macOS | Launch Services, as in Finder |
 
 ### In the sidebar with metadata
 

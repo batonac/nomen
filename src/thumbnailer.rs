@@ -5,7 +5,7 @@
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 pub mod xdg;
 
 use std::path::Path;
@@ -33,7 +33,7 @@ pub struct Thumbnailer {
 enum Source {
     /// For tests, which should not depend on what is installed.
     Nothing,
-    Xdg(xdg::Xdg),
+    Xdg(Box<xdg::Xdg>),
     #[cfg(windows)]
     Shell,
     #[cfg(target_os = "macos")]
@@ -48,7 +48,7 @@ impl Thumbnailer {
         #[cfg(target_os = "macos")]
         let source = Source::QuickLook;
         #[cfg(not(any(windows, target_os = "macos")))]
-        let source = Source::Xdg(xdg::Xdg::new(xdg::data_dirs()));
+        let source = Source::Xdg(Box::new(xdg::Xdg::new(crate::desktop::data_dirs())));
         Self { source }
     }
 
@@ -57,7 +57,7 @@ impl Thumbnailer {
     }
 
     pub fn xdg(xdg: xdg::Xdg) -> Self {
-        Self { source: Source::Xdg(xdg) }
+        Self { source: Source::Xdg(Box::new(xdg)) }
     }
 
     /// A picture of the file that fits a square of this size. Blocks.

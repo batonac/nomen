@@ -1,6 +1,6 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Drag, FileTouch, CellText, Editor, Icons, RowData } from "files.slint";
+import { Background, Drag, FileTouch, CellText, Editor, Icons, RowData } from "files.slint";
 
 // A column to the right of the frozen icon and name columns.
 export struct ColumnData {
@@ -92,6 +92,8 @@ export component Grid inherits Rectangle {
     callback resize(column: int, width: length);
     callback move-column(column: int, by: int);
     callback remove-column(column: int);
+    callback deselect();
+    callback background-menu();
     callback toggle-expanded(row: int);
     pure callback column-at(x: length) -> int;
 
@@ -180,6 +182,10 @@ export component Grid inherits Rectangle {
         y: header.height;
         height: root.height - header.height;
 
+        Background {
+            clicked => { root.deselect(); }
+            menu => { root.background-menu(); }
+        }
         list := ListView {
             content-width: max(self.visible-width, root.frozen-width + root.columns-width);
 

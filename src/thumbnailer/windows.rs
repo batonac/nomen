@@ -11,22 +11,27 @@ use windows::Win32::Graphics::Gdi::{
     GetObjectW, HBITMAP, ReleaseDC,
 };
 use windows::Win32::UI::Shell::{
-    IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_THUMBNAILONLY,
+    IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF, SIIGBF_THUMBNAILONLY,
 };
 use windows::core::HSTRING;
 
 use crate::places::Com;
 
 pub fn picture(path: &Path, side: u32) -> Option<RgbaImage> {
+    // The shell doesn't understand any other slashes. And rather nothing than
+    // the icon of its type.
+    shell_picture(&path.to_str()?.replace('/', "\\"), side, SIIGBF_THUMBNAILONLY)
+}
+
+/// A picture of anything that the shell has a name for.
+pub(crate) fn shell_picture(name: &str, side: u32, flags: SIIGBF) -> Option<RgbaImage> {
     let _com = Com::start().ok()?;
-    // The shell doesn't understand any other slashes.
-    let path = HSTRING::from(path.to_str()?.replace('/', "\\"));
+    let name = HSTRING::from(name);
     let side = i32::try_from(side).ok()?;
     // SAFETY: COM is initialised, and the bitmap is ours to delete.
     unsafe {
-        let item: IShellItemImageFactory = SHCreateItemFromParsingName(&path, None).ok()?;
-        // Rather nothing than the icon of its type.
-        let bitmap = item.GetImage(SIZE { cx: side, cy: side }, SIIGBF_THUMBNAILONLY).ok()?;
+        let item: IShellItemImageFactory = SHCreateItemFromParsingName(&name, None).ok()?;
+        let bitmap = item.GetImage(SIZE { cx: side, cy: side }, flags).ok()?;
         let picture = pixels(bitmap);
         let _ = DeleteObject(bitmap.into());
         picture

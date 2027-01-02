@@ -183,7 +183,13 @@ impl Controller {
 
     /// From the menu, which is about the selection.
     pub(super) fn pin_selected(self: &Rc<Self>) {
-        if self.current().is_some_and(|row| !row.is_folder()) {
+        let only_files = {
+            let state = self.state.borrow();
+            let rows = state.rows.borrow();
+            let mut chosen = rows.iter().filter(|r| state.selection.contains(&r.path)).peekable();
+            chosen.peek().is_some() && !chosen.any(|r| r.is_folder())
+        };
+        if only_files {
             self.fail("Only folders can be added to the sidebar".into());
         } else {
             self.pin_folders();
