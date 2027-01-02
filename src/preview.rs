@@ -314,6 +314,15 @@ pub(crate) fn decode<R: BufRead + Seek>(data: R, side: u32) -> Option<RgbaImage>
     Some(image.into_rgba8())
 }
 
+/// The icon of a program.
+pub(crate) fn icon(path: &Path, side: u32) -> Option<RgbaImage> {
+    let data = fs::read(path).ok()?;
+    if path.extension().is_some_and(|e| e == "svg" || e == "svgz") {
+        return draw_svg(&data, path.parent(), side);
+    }
+    decode(Cursor::new(data), side)
+}
+
 fn shrink(image: DynamicImage, side: u32) -> DynamicImage {
     if image.width().max(image.height()) > side { image.thumbnail(side, side) } else { image }
 }

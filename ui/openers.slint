@@ -1,0 +1,172 @@
+// Choosing the program to open files with.
+import { CheckBox, LineEdit, ListView } from "std-widgets.slint";
+import { Theme, ToolButton } from "theme.slint";
+
+export struct AppData {
+    id: string,
+    name: string,
+    icon: image,
+    // Shown above it if it is the first one of a group.
+    heading: string,
+}
+
+export global Openers {
+    // For the menu. The default comes first and says so.
+    in property <[AppData]> suitable;
+    callback open-with(id: string);
+    callback ask();
+
+    // For the dialog.
+    in property <bool> choosing;
+    in property <string> title;
+    in property <[AppData]> found;
+    in-out property <int> current;
+    // What it says next to the box for changing the default, if that is possible.
+    in property <string> always-text;
+    in-out property <bool> always;
+    callback search(text: string);
+    callback choose();
+    callback cancel();
+}
+
+export component Chooser inherits Rectangle {
+    background: #00000060;
+
+    function step(by: int) {
+        if Openers.found.length > 0 {
+            Openers.current = clamp(Openers.current + by, 0, Openers.found.length - 1);
+            list.ensure-row-visible(Openers.current, ScrollBehavior.instant);
+        }
+    }
+
+    // Nothing gets through to what is behind.
+    TouchArea {
+        clicked => { Openers.cancel(); }
+        scroll-event => { accept }
+    }
+    Rectangle {
+        width: min(440px, root.width - 32px);
+        height: min(540px, root.height - 32px);
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: Theme.border;
+        background: Theme.background;
+        TouchArea { scroll-event => { accept } }
+
+        FocusScope {
+            capture-key-pressed(event) => {
+                if event.text == Key.Escape {
+                    Openers.cancel();
+                } else if event.text == Key.UpArrow {
+                    root.step(-1);
+                } else if event.text == Key.DownArrow {
+                    root.step(1);
+                } else if event.text == Key.PageUp {
+                    root.step(-8);
+                } else if event.text == Key.PageDown {
+                    root.step(8);
+                } else {
+                    return reject;
+                }
+                accept
+            }
+
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+                Text {
+                    text: Openers.title;
+                    color: Theme.text;
+                    font-size: 15px;
+                    font-weight: 600;
+                    overflow: elide;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                }
+                query := LineEdit {
+                    placeholder-text: "Search programs";
+                    edited(text) => {
+                        Openers.search(text);
+                        list.content-y = 0;
+                    }
+                    accepted => { Openers.choose(); }
+                    init => { self.focus(); }
+                }
+                list := ListView {
+                    vertical-stretch: 1;
+                    for app[i] in Openers.found: VerticalLayout {
+                        if app.heading != "": Text {
+                            height: 28px;
+                            text: app.heading;
+                            color: Theme.muted;
+                            font-size: Theme.small-font-size;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            height: 36px;
+                            border-radius: 5px;
+                            background: i == Openers.current ? Theme.selection
+                                : touch.has-hover ? Theme.hover : transparent;
+                            accessible-role: list-item;
+                            accessible-label: app.name;
+                            accessible-item-selectable: true;
+                            accessible-item-selected: i == Openers.current;
+                            accessible-action-default => { touch.clicked(); }
+                            if app.icon.width > 0: Image {
+                                x: 8px;
+                                width: 24px;
+                                height: 24px;
+                                source: app.icon;
+                                image-fit: contain;
+                            }
+                            if app.icon.width <= 0: Image {
+                                x: 11px;
+                                width: 18px;
+                                height: 18px;
+                                source: @image-url("icons/desktop.svg");
+                                colorize: Theme.muted;
+                            }
+                            Text {
+                                x: 42px;
+                                width: parent.width - 50px;
+                                text: app.name;
+                                color: Theme.text;
+                                font-size: Theme.font-size;
+                                overflow: elide;
+                            }
+                            touch := TouchArea {
+                                clicked => { Openers.current = i; }
+                                double-clicked => {
+                                    Openers.current = i;
+                                    Openers.choose();
+                                }
+                            }
+                        }
+                    }
+                }
+                if Openers.found.length == 0: Text {
+                    text: "No program found";
+                    color: Theme.muted;
+                    horizontal-alignment: center;
+                }
+                if Openers.always-text != "": CheckBox {
+                    text: Openers.always-text;
+                    checked <=> Openers.always;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle { horizontal-stretch: 1; }
+                    ToolButton {
+                        text: "Cancel";
+                        clicked => { Openers.cancel(); }
+                    }
+                    ToolButton {
+                        text: "Open";
+                        primary: true;
+                        clicked => { Openers.choose(); }
+                    }
+                }
+            }
+        }
+    }
+}

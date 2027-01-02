@@ -1,7 +1,7 @@
 // The views without a header: icons, columns and gallery.
 import { ListView, ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { CellText, Drag, Editor, FileTouch, Icons, Picture, RowData } from "files.slint";
+import { Background, CellText, Drag, Editor, FileTouch, Icons, Picture, RowData } from "files.slint";
 
 export struct PaneRow {
     name: string,
@@ -136,6 +136,7 @@ export component IconView inherits Rectangle {
     callback commit(rows: int, columns: int);
     callback cancel();
     callback deselect();
+    callback background-menu();
 
     private property <length> line-height: root.icon-size + 52px;
     private property <length> tile-width: (root.width - 14px) / root.per-line;
@@ -147,11 +148,17 @@ export component IconView inherits Rectangle {
     }
     public function scroll-to-top() { list.content-y = 0; }
 
-    TouchArea { clicked => { root.deselect(); } }
+    Background {
+        clicked => { root.deselect(); }
+        menu => { root.background-menu(); }
+    }
     list := ListView {
         for line in ceil(root.rows.length / root.per-line): Rectangle {
             height: root.line-height;
-            TouchArea { clicked => { root.deselect(); } }
+            Background {
+                clicked => { root.deselect(); }
+                menu => { root.background-menu(); }
+            }
             for c in min(root.per-line, root.rows.length - line * root.per-line): Tile {
                 private property <int> index: line * root.per-line + c;
                 x: c * root.tile-width;
@@ -276,6 +283,7 @@ export component ColumnView inherits Rectangle {
     callback commit(rows: int, columns: int);
     callback cancel();
     callback deselect();
+    callback background-menu();
     callback chosen(path: string);
 
     private property <length> pane-width: 240px;
@@ -311,7 +319,10 @@ export component ColumnView inherits Rectangle {
             x: root.ancestors.length * root.pane-width;
             width: root.pane-width;
             height: panes.visible-height;
-            TouchArea { clicked => { root.deselect(); } }
+            Background {
+                clicked => { root.deselect(); }
+                menu => { root.background-menu(); }
+            }
             list := ListView {
                 for row[r] in root.rows: item := PaneItem {
                     name: row.name;
@@ -392,7 +403,14 @@ export component GalleryView inherits Rectangle {
                 picture: root.picture;
                 text: root.text;
                 kind: root.kind;
-                TouchArea { double-clicked => { root.activated(root.current-row, 0); } }
+                TouchArea {
+                    double-clicked => { root.activated(root.current-row, 0); }
+                    pointer-event(event) => {
+                        if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                            root.pressed(root.current-row, 1, false, false, true);
+                        }
+                    }
+                }
             }
             if root.current-row < 0: Text {
                 text: root.rows.length == 0 ? "This folder is empty" : "Choose a file below";

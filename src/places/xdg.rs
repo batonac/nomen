@@ -8,11 +8,11 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::Write;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use super::{Group, Kind, Place};
+use crate::desktop::replace_file;
 use crate::mounts::{Mount, Mounts};
 use crate::preview::file_uri;
 
@@ -299,20 +299,7 @@ impl Pins {
         if new == old {
             return Ok(());
         }
-        // Replaced in one go, so that nobody reads half of it.
-        let folder = file.parent().unwrap_or(Path::new("/"));
-        let write = || {
-            fs::create_dir_all(folder)?;
-            let mut temp = tempfile::NamedTempFile::new_in(folder)?;
-            temp.write_all(new.as_bytes())?;
-            if let Ok(meta) = fs::metadata(&file) {
-                temp.as_file().set_permissions(meta.permissions())?;
-            }
-            temp.as_file().sync_all()?;
-            temp.persist(&file)?;
-            Ok::<_, std::io::Error>(())
-        };
-        write().map_err(|e| fail(&e))
+        replace_file(&file, &new).map_err(|e| fail(&e))
     }
 }
 

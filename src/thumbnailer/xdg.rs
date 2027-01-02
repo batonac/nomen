@@ -13,6 +13,7 @@ use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::Outcome;
+use crate::desktop::{Types, find_program, section};
 use crate::preview::{decode, file_uri};
 
 const TIME_LIMIT: Duration = Duration::from_secs(15);
@@ -34,14 +35,6 @@ const VISIBLE: [&str; 15] = [
     "/etc/ld.so.conf.d",
     "/etc/static",
 ];
-
-/// Where programs install their data, the user's own first.
-#[cfg(not(any(windows, target_os = "macos")))]
-pub(super) fn data_dirs() -> Vec<PathBuf> {
-    let system = std::env::var_os("XDG_DATA_DIRS").filter(|dirs| !dirs.is_empty());
-    let system = system.unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-    dirs::data_dir().into_iter().chain(std::env::split_paths(&system)).collect()
-}
 
 pub struct Xdg {
     dirs: Vec<PathBuf>,
@@ -66,20 +59,12 @@ impl Xdg {
 struct Registry {
     /// Commands by the type of files they are for.
     commands: HashMap<String, Arc<[String]>>,
-    /// Types and how sure they are, by extension.
-    types: HashMap<String, Vec<(u32, String)>>,
-    /// The proper name of types that have several.
-    aliases: HashMap<String, String>,
+    types: Types,
 }
 
 impl Registry {
     fn read(dirs: &[PathBuf]) -> Self {
-        let mut registry = Self::default();
-        for dir in dirs {
-            let read = |name: &str| fs::read_to_string(dir.join("mime").join(name));
-            registry.add_aliases(&read("aliases").unwrap_or_default());
-            registry.add_types(&read("globs2").unwrap_or_default());
-        }
+        let mut registry = Self { types: Types::read(dirs), ..Self::default() };
         for dir in dirs {
             let Ok(entries) = fs::read_dir(dir.join("thumbnailers")) else { continue };
             let mut files: Vec<_> = entries.filter_map(|e| Some(e.ok()?.path())).collect();
@@ -92,43 +77,8 @@ impl Registry {
         registry
     }
 
-    /// Lines such as `application/x-pdf application/pdf`.
-    fn add_aliases(&mut self, text: &str) {
-        for (alias, name) in text.lines().filter_map(|l| l.split_once(' ')) {
-            self.aliases.entry(alias.to_owned()).or_insert_with(|| name.trim().to_owned());
-        }
-    }
-
-    /// Lines such as `50:video/mp4:*.mp4`.
-    fn add_types(&mut self, text: &str) {
-        for line in text.lines() {
-            let mut parts = line.split(':');
-            let (Some(weight), Some(kind), Some(glob)) = (parts.next(), parts.next(), parts.next())
-            else {
-                continue;
-            };
-            let (Ok(weight), Some(extension)) = (weight.parse(), glob.strip_prefix("*.")) else {
-                continue;
-            };
-            let types = self.types.entry(extension.to_lowercase()).or_default();
-            if types.iter().all(|(_, known)| known != kind) {
-                types.push((weight, kind.to_owned()));
-                // Stable, so that the user's own stay in front.
-                types.sort_by_key(|(weight, _)| std::cmp::Reverse(*weight));
-            }
-        }
-    }
-
     fn add_thumbnailer(&mut self, text: &str) {
-        let mut lines = text.lines().map(str::trim);
-        let entry: HashMap<&str, &str> = lines
-            .by_ref()
-            .skip_while(|l| *l != "[Thumbnailer Entry]")
-            .skip(1)
-            .take_while(|l| !l.starts_with('['))
-            .filter_map(|l| l.split_once('='))
-            .map(|(key, value)| (key.trim(), value.trim()))
-            .collect();
+        let entry = section(text, "Thumbnailer Entry");
         if entry.get("TryExec").is_some_and(|program| find_program(program).is_none()) {
             return;
         }
@@ -138,32 +88,16 @@ impl Registry {
         }
         let command: Arc<[String]> = command.into();
         for kind in entry.get("MimeType").into_iter().flat_map(|types| types.split(';')) {
-            let kind = self.proper_name(kind.trim()).to_owned();
+            let kind = self.types.proper_name(kind.trim()).to_owned();
             self.commands.entry(kind).or_insert_with(|| Arc::clone(&command));
         }
     }
 
-    fn proper_name<'a>(&'a self, kind: &'a str) -> &'a str {
-        self.aliases.get(kind).map_or(kind, String::as_str)
-    }
-
     fn command_for(&self, path: &Path) -> Option<&[String]> {
-        let name = path.file_name()?.to_str()?.to_lowercase();
-        // The longest known extension counts, as in `.tar.gz`.
-        let extensions = name.match_indices('.').map(|(i, _)| &name[i + 1..]);
-        let types = extensions.filter_map(|e| self.types.get(e)).next()?;
-        types.iter().find_map(|(_, kind)| self.commands.get(self.proper_name(kind)).map(|c| &**c))
+        let types = self.types.for_name(path.file_name()?.to_str()?);
+        let command = |kind| self.commands.get(self.types.proper_name(kind));
+        types.iter().find_map(|(_, kind)| command(kind)).map(|c| &**c)
     }
-}
-
-fn find_program(name: &str) -> Option<PathBuf> {
-    // An absolute path replaces the folder it is joined to.
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let mut candidates = std::env::split_paths(&path).map(|dir| dir.join(name));
-    if name.contains('/') {
-        return Some(PathBuf::from(name)).filter(|p| p.is_file());
-    }
-    candidates.find(|p| p.is_file())
 }
 
 /// Bubblewrap, if it is installed and allowed to do its work here.

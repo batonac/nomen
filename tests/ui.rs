@@ -3,11 +3,12 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use nomen::apps::Apps;
 use nomen::engine::Engine;
 use nomen::places::Places;
 use nomen::places::xdg::Xdg;
 use nomen::preview::Previews;
-use nomen::ui::{AppWindow, Controller, Drag, FieldData, Info, PlaceList, ViewMode};
+use nomen::ui::{AppWindow, Controller, Drag, FieldData, Info, Openers, PlaceList, ViewMode};
 use slint::platform::Key;
 use slint::{ComponentHandle, Model, SharedString};
 
@@ -295,6 +296,69 @@ async fn places_scenario(window: &AppWindow, files: &Path) {
     press(window, Key::F9);
 }
 
+/// Programs that write down what they are given.
+fn install_apps(dir: &Path) -> Apps {
+    let applications = dir.join("data/applications");
+    std::fs::create_dir_all(&applications).unwrap();
+    std::fs::create_dir_all(dir.join("data/mime")).unwrap();
+    std::fs::write(dir.join("data/mime/globs2"), "50:text/plain:*.txt\n").unwrap();
+    for (name, kinds) in [("Editor", "text/plain;"), ("Notes", "text/plain;"), ("Player", "")] {
+        let script = format!("echo {name} \\\"\\$1\\\" >> '{}'", dir.join("opened").display());
+        let entry = format!(
+            "[Desktop Entry]\nType=Application\nName={name}\nExec=sh -c \"{script}\" sh %f\n\
+             MimeType={kinds}\n"
+        );
+        std::fs::write(applications.join(format!("{name}.desktop")), entry).unwrap();
+    }
+    let (data, config) = (vec![dir.join("data")], vec![dir.join("config")]);
+    Apps::xdg(nomen::apps::xdg::Xdg::new(data, config, "", ""))
+}
+
+async fn open_with_scenario(window: &AppWindow, files: &Path, dir: &Path) {
+    let openers = window.global::<Openers>();
+    let opened = || std::fs::read_to_string(dir.join("opened")).unwrap_or_default();
+    let file = files.join("plain.txt").display().to_string();
+    let found = || openers.get_found().iter().map(|a| a.name.to_string()).collect::<Vec<_>>();
+
+    // A right click is about the file below the pointer, not the one before.
+    click(window, "photo.jpg");
+    window.invoke_row_pressed(row_of(window, "plain.txt"), 1, false, false, true);
+    until("the menu has programs", || {
+        openers.get_suitable().iter().map(|a| a.name).eq(["Editor (default)", "Notes"])
+    })
+    .await;
+    assert!(window.get_menu_for_files());
+    openers.invoke_open_with("Notes.desktop".into());
+    until("it is opened", || opened() == format!("Notes {file}\n")).await;
+
+    // Another program, and from now on.
+    press_control(window, "o");
+    until("there is a choice", || openers.get_choosing()).await;
+    assert_eq!(found(), ["Editor", "Notes", "Player"]);
+    openers.invoke_search("play".into());
+    assert_eq!(found(), ["Player"]);
+    openers.set_always(true);
+    openers.invoke_choose();
+    assert!(!openers.get_choosing());
+    until("it is opened", || opened().ends_with(&format!("Player {file}\n"))).await;
+    press(window, Key::Return);
+    until("it is the default", || opened().matches("Player").count() == 2).await;
+
+    // Nothing is known about this one.
+    click(window, "photo.jpg");
+    press(window, Key::Return);
+    until("there is a choice", || openers.get_choosing()).await;
+    assert_eq!(openers.get_title(), "Open “photo.jpg” with");
+    openers.invoke_cancel();
+    assert!(!openers.get_choosing());
+
+    // Beside the files, the menu is about the folder.
+    window.invoke_background_menu();
+    until("there is a menu", || !window.get_menu_for_files()).await;
+    assert_eq!(openers.get_suitable().row_count(), 0);
+    assert_eq!(window.get_error(), "");
+}
+
 async fn scenario(window: AppWindow, files: &Path) {
     until("the folder is shown", || names(&window).len() == 5).await;
     assert_eq!(
@@ -305,6 +369,7 @@ async fn scenario(window: AppWindow, files: &Path) {
     places_scenario(&window, files).await;
     views_scenario(&window).await;
     sidebar_scenario(&window, files).await;
+    open_with_scenario(&window, files, files.parent().unwrap()).await;
     press_control(&window, "5");
     assert_eq!(window.get_mode(), ViewMode::Spreadsheet);
 
@@ -441,6 +506,7 @@ fn the_window_works_end_to_end() {
     let folder = files.to_str().unwrap().to_owned();
     let controller = Controller::start(window.clone_strong(), engine, events, Some(folder));
 
+    controller.use_apps(install_apps(dir.path()));
     std::fs::create_dir_all(dir.path().join("config/gtk-3.0")).unwrap();
     controller.follow_places(Places::xdg(Xdg {
         home: files.clone(),

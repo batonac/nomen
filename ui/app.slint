@@ -5,10 +5,11 @@ import { ColumnData, Grid } from "grid.slint";
 import { Drag, RowData, ViewMode } from "files.slint";
 import { ColumnView, GalleryView, IconView, PaneData, PaneRow, QuickLook } from "views.slint";
 import { Frame, TitleBar, WindowButton } from "titlebar.slint";
+import { AppData, Chooser, Openers } from "openers.slint";
 import { PlaceData, PlaceList, Places } from "places.slint";
 import { ChipData, DetailData, FieldData, Info, Sidebar } from "sidebar.slint";
 
-export { ChipData, ColumnData, DetailData, Drag, FieldData, Frame, Info, PaneData, PaneRow, Palette, PlaceData, PlaceList, RowData, Segment, SystemColors, Theme, ViewMode, WindowButton }
+export { AppData, ChipData, ColumnData, DetailData, Drag, FieldData, Frame, Info, Openers, PaneData, PaneRow, Palette, PlaceData, PlaceList, RowData, Segment, SystemColors, Theme, ViewMode, WindowButton }
 
 // A name for each mode, its icon and its shortcut, which is its place here.
 struct Mode {
@@ -81,6 +82,15 @@ export component AppWindow inherits Window {
     callback resize-column <=> grid.resize;
     callback move-column <=> grid.move-column;
     callback remove-column <=> grid.remove-column;
+    // Whether the menu is about the selected files, or the open folder.
+    in property <bool> menu-for-files;
+    callback background-menu();
+    public function show-files-menu(x: length, y: length) {
+        files-area.show({
+            x: x - files-area.absolute-position.x,
+            y: y - files-area.absolute-position.y,
+        });
+    }
     callback menu-open();
     callback menu-look();
     callback menu-edit();
@@ -455,31 +465,44 @@ export component AppWindow inherits Window {
                 // reach them, but only the visible one is given any files.
                 files-area := ContextMenuArea {
                     horizontal-stretch: 1;
+                    // Opened by hand, after the file below the pointer has been
+                    // selected and the programs for it are known.
+                    enabled: false;
                     Menu {
-                        MenuItem { title: "Open"; activated => { root.menu-open(); } }
-                        MenuItem { title: "Quick Look"; activated => { root.menu-look(); } }
-                        MenuItem { title: "Show in File Manager"; activated => { root.menu-reveal(); } }
+                        if root.menu-for-files: MenuItem { title: "Open"; activated => { root.menu-open(); } }
+                        if root.menu-for-files: Menu {
+                            title: "Open With";
+                            for app in Openers.suitable: MenuItem {
+                                title: app.name;
+                                icon: app.icon;
+                                activated => { Openers.open-with(app.id); }
+                            }
+                            MenuSeparator { }
+                            MenuItem { title: "Other…"; activated => { Openers.ask(); } }
+                        }
+                        if root.menu-for-files: MenuItem { title: "Quick Look"; activated => { root.menu-look(); } }
+                        if root.menu-for-files: MenuItem { title: "Show in File Manager"; activated => { root.menu-reveal(); } }
                         MenuSeparator { }
-                        if root.mode == ViewMode.spreadsheet: MenuItem {
+                        if root.menu-for-files && root.mode == ViewMode.spreadsheet: MenuItem {
                             title: "Edit Value";
                             activated => { root.menu-edit(); }
                         }
-                        if root.mode == ViewMode.spreadsheet: MenuItem {
+                        if root.menu-for-files && root.mode == ViewMode.spreadsheet: MenuItem {
                             title: "Apply Value to Selected Files";
                             activated => { root.menu-fill(); }
                         }
-                        if root.mode == ViewMode.spreadsheet: MenuSeparator { }
+                        if root.menu-for-files && root.mode == ViewMode.spreadsheet: MenuSeparator { }
                         if root.can-pin: MenuItem { title: "Add to Sidebar"; activated => { root.menu-pin(); } }
-                        MenuItem { title: "Rename"; activated => { root.menu-rename(); } }
-                        MenuItem { title: "Duplicate"; activated => { root.menu-duplicate(); } }
+                        if root.menu-for-files: MenuItem { title: "Rename"; activated => { root.menu-rename(); } }
+                        if root.menu-for-files: MenuItem { title: "Duplicate"; activated => { root.menu-duplicate(); } }
                         MenuSeparator { }
-                        MenuItem { title: "Cut"; activated => { root.menu-clip(true); } }
-                        MenuItem { title: "Copy"; activated => { root.menu-clip(false); } }
+                        if root.menu-for-files: MenuItem { title: "Cut"; activated => { root.menu-clip(true); } }
+                        if root.menu-for-files: MenuItem { title: "Copy"; activated => { root.menu-clip(false); } }
                         MenuItem { title: "Paste"; activated => { root.menu-paste(); } }
-                        MenuItem { title: "Copy to…"; activated => { root.menu-copy(); } }
-                        MenuItem { title: "Move to…"; activated => { root.menu-move(); } }
+                        if root.menu-for-files: MenuItem { title: "Copy to…"; activated => { root.menu-copy(); } }
+                        if root.menu-for-files: MenuItem { title: "Move to…"; activated => { root.menu-move(); } }
                         MenuSeparator { }
-                        MenuItem { title: "Move to Trash"; activated => { root.menu-trash(); } }
+                        if root.menu-for-files: MenuItem { title: "Move to Trash"; activated => { root.menu-trash(); } }
                     }
 
                     grid := Grid {
@@ -503,6 +526,8 @@ export component AppWindow inherits Window {
                         commit(rows, columns) => { root.commit-edit(rows, columns); }
                         cancel => { root.cancel-edit(); }
                         toggle-expanded(row) => { root.toggle-expanded(row); }
+                        deselect => { root.deselect(); }
+                        background-menu => { root.background-menu(); }
                     }
                     icons := IconView {
                         visible: root.mode == ViewMode.icons;
@@ -520,6 +545,7 @@ export component AppWindow inherits Window {
                         commit(rows, columns) => { root.commit-edit(rows, columns); }
                         cancel => { root.cancel-edit(); }
                         deselect => { root.deselect(); }
+                        background-menu => { root.background-menu(); }
                     }
                     panes := ColumnView {
                         visible: root.mode == ViewMode.columns;
@@ -538,6 +564,7 @@ export component AppWindow inherits Window {
                         commit(rows, columns) => { root.commit-edit(rows, columns); }
                         cancel => { root.cancel-edit(); }
                         deselect => { root.deselect(); }
+                        background-menu => { root.background-menu(); }
                         chosen(path) => { root.choose(path); }
                     }
                     gallery := GalleryView {
@@ -629,6 +656,8 @@ export component AppWindow inherits Window {
             }
         }
     }
+
+    if Openers.choosing: Chooser { }
 
     if Drag.active && Drag.label != "": Rectangle {
         x: min(Drag.x + 14px, root.width - self.width - 4px);
