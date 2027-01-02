@@ -9,6 +9,7 @@ repository = "https://github.com/batonac/nomen"
 
 [dependencies]
 anyhow = "1"
+arboard = { version = "3.7", default-features = false }
 dirs = "7"
 # In-process, pure-Rust port of ExifTool. GPL-3.0-or-later: see README.
 exiftool-rs = { version = "1.4", default-features = false, features = ["extra-writers"] }
@@ -66,6 +67,12 @@ xattr = "1.7"
 [target.'cfg(target_os = "linux")'.dependencies]
 # For noticing mounts.
 tokio = { version = "1", features = ["net"] }
+
+# Files on the clipboard and dragged to other programs, on the connection of the
+# window.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-client = "0.31"
 
 # The same features as in Slint, for asking the desktop portal.
 [target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]

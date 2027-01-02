@@ -1,3 +1,4 @@
+import { Drag, FileTouch } from "files.slint";
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 
@@ -40,6 +41,8 @@ export component Breadcrumb inherits Rectangle {
                     private property <bool> last: i == root.segments.length - 1;
                     border-radius: 3px;
                     background: touch.has-hover && !self.last ? Theme.border : transparent;
+                    border-width: Drag.active && touch.has-hover ? 2px : 0px;
+                    border-color: Theme.accent;
                     accessible-role: button;
                     accessible-label: segment.label;
                     accessible-action-default => { touch.clicked(); }
@@ -54,7 +57,8 @@ export component Breadcrumb inherits Rectangle {
                             vertical-alignment: center;
                         }
                     }
-                    touch := TouchArea {
+                    touch := FileTouch {
+                        path: segment.path;
                         clicked => {
                             if !link.last {
                                 root.navigate(segment.path);

@@ -7,7 +7,7 @@ use nomen::engine::Engine;
 use nomen::places::Places;
 use nomen::places::xdg::Xdg;
 use nomen::preview::Previews;
-use nomen::ui::{AppWindow, Controller, FieldData, Info, PlaceList, ViewMode};
+use nomen::ui::{AppWindow, Controller, Drag, FieldData, Info, PlaceList, ViewMode};
 use slint::platform::Key;
 use slint::{ComponentHandle, Model, SharedString};
 
@@ -44,7 +44,9 @@ fn row_of(window: &AppWindow, name: &str) -> i32 {
 }
 
 fn click(window: &AppWindow, name: &str) {
-    window.invoke_row_pressed(row_of(window, name), 1, false, false, false);
+    let row = row_of(window, name);
+    window.invoke_row_pressed(row, 1, false, false, false);
+    window.invoke_row_clicked(row);
 }
 
 /// A field of the sidebar and its index.
@@ -371,6 +373,48 @@ async fn scenario(window: AppWindow, files: &Path) {
     // Sort by name, descending; folders stay on top.
     window.invoke_sort(1);
     assert_eq!(names(&window)[..2], ["subfolder", "photo.jpg"]);
+
+    // Copy and paste, which is without the system here.
+    click(&window, "notes.txt");
+    press_control(&window, "c");
+    press_control(&window, "v");
+    until("there is a copy", || names(&window).contains(&"notes copy.txt".to_owned())).await;
+    until("it is selected", || {
+        let row = row_of(&window, "notes copy.txt");
+        window.get_current_row() == row
+            && window.get_rows().row_data(row as usize).unwrap().selected
+    })
+    .await;
+    press_control(&window, "x");
+    window.invoke_row_activated(0, 0);
+    until("the subfolder is shown", || names(&window) == ["nested.jpg"]).await;
+    press_control(&window, "v");
+    until("the copy is there", || names(&window).contains(&"notes copy.txt".to_owned())).await;
+    assert!(!files.join("notes copy.txt").exists());
+    press(&window, Key::Backspace);
+    until("the parent is shown", || names(&window).len() == 5).await;
+
+    // Drop a file on a folder, where there is one of the same name.
+    std::fs::write(files.join("subfolder/notes.txt"), "other").unwrap();
+    let drop_on = |row: i32| {
+        window.global::<Drag>().set_row(row);
+        window.invoke_drop_dragged();
+    };
+    click(&window, "notes.txt");
+    let row = row_of(&window, "notes.txt");
+    window.global::<Drag>().invoke_begin(row);
+    assert!(window.global::<Drag>().get_active());
+    drop_on(row_of(&window, "subfolder"));
+    until("it asks", || window.get_question().contains("already in")).await;
+    assert!(!window.global::<Drag>().get_active());
+    assert!(files.join("notes.txt").exists());
+    assert_eq!(window.get_question_other(), "Replace");
+    window.invoke_confirm();
+    until("it is moved", || !files.join("notes.txt").exists()).await;
+    assert!(files.join("subfolder/notes copy 2.txt").exists());
+    assert_eq!(std::fs::read(files.join("subfolder/notes.txt")).unwrap(), b"other");
+    press_control(&window, "z");
+    until("it is back", || names(&window).contains(&"notes.txt".to_owned())).await;
 
     // Files made by other programs appear by themselves.
     std::fs::write(files.join("new.txt"), "x").unwrap();

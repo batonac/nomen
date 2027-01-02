@@ -9,6 +9,7 @@ mod rows;
 mod sidebar;
 mod theme;
 mod thumbnails;
+mod transfers;
 mod views;
 
 use std::cell::{Cell, RefCell};
@@ -23,7 +24,8 @@ use slint::platform::Key;
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use crate::engine::{Engine, Event, Listing};
+use crate::engine::{Clash, Engine, Event, Listing, Transfer};
+use crate::exchange::Exchange;
 use crate::model::*;
 use crate::places::Places;
 use crate::presets::PRESETS;
@@ -35,7 +37,7 @@ mod generated {
     #![allow(clippy::all, clippy::pedantic)]
     slint::include_modules!();
 }
-pub use generated::{AppWindow, FieldData, Info, PlaceList, ViewMode};
+pub use generated::{AppWindow, Drag, FieldData, Info, PlaceList, ViewMode};
 use generated::{ColumnData, RowData, Segment};
 
 const LAST_FOLDER: &str = "last_folder";
@@ -62,8 +64,14 @@ pub fn run(engine: Engine, events: UnboundedReceiver<Event>, folder: Option<Stri
 
 /// Something that needs the user's consent.
 enum Question {
+    /// Files with the same names are in the way.
+    Replace(transfers::Request, usize),
     Trash(Vec<String>),
-    Fill { paths: Vec<String>, column: Column, value: String },
+    Fill {
+        paths: Vec<String>,
+        column: Column,
+        value: String,
+    },
 }
 
 struct State {
@@ -124,6 +132,21 @@ pub struct Controller {
     inspect_timer: Timer,
     /// Going from file to file within a field of the sidebar.
     stepping: Cell<bool>,
+
+    /// The selected row that was clicked on, and whether with Ctrl. If it turns
+    /// out that it isn't dragged, only it will be selected, or no longer.
+    pressed_again: Cell<Option<(usize, bool)>>,
+    exchange: RefCell<Exchange>,
+    /// The files that are being dragged from here.
+    dragged: RefCell<Vec<PathBuf>>,
+    /// Those that are dropped by another program, one after the other.
+    dropped: RefCell<Vec<PathBuf>>,
+    drop_timer: Timer,
+    /// Whether Ctrl and Shift are held, for drags without the system.
+    held: Cell<(bool, bool)>,
+    copies: Cell<usize>,
+    /// To be selected as soon as they are listed.
+    arriving: RefCell<HashSet<String>>,
 
     places: RefCell<places::PlacesState>,
     /// Identifies the latest attempt at loading them.
@@ -190,10 +213,19 @@ impl Controller {
             inspect_again: Cell::default(),
             inspect_timer: Timer::default(),
             stepping: Cell::default(),
+            pressed_again: Cell::default(),
+            exchange: RefCell::default(),
+            dragged: RefCell::default(),
+            dropped: RefCell::default(),
+            drop_timer: Timer::default(),
+            held: Cell::default(),
+            copies: Cell::default(),
+            arriving: RefCell::default(),
             places: RefCell::default(),
             places_request: Cell::default(),
         });
         this.connect();
+        this.connect_system();
         this.listen(events);
         this.load_views();
         this.restore(folder);
@@ -257,6 +289,9 @@ impl Controller {
             this.press(row, column, toggle, extend, secondary)
         });
         on!(on_row_activated, |this, row, column| this.activate(row, column));
+        on!(on_row_clicked, |this, row| this.click(row));
+        on!(Drag, on_begin, |this, row| this.begin_drag(row));
+        on!(on_drop_dragged, |this| this.drop_own());
         on!(on_commit_edit, |this, rows, columns| this.commit_edit(rows, columns));
         on!(on_cancel_edit, |this| this.end_edit());
         on!(on_fill, |this, from, to| this.ask_to_fill(from, to));
@@ -299,8 +334,11 @@ impl Controller {
         on!(on_menu_edit, |this| this.begin_edit());
         on!(on_menu_rename, |this| this.begin_rename());
         on!(on_menu_fill, |this| this.ask_to_fill_selection());
-        on!(on_menu_copy, |this| this.transfer(true));
-        on!(on_menu_move, |this| this.transfer(false));
+        on!(on_menu_clip, |this, cut| this.copy_files(cut));
+        on!(on_menu_paste, |this| this.paste());
+        on!(on_menu_duplicate, |this| this.duplicate());
+        on!(on_menu_copy, |this| this.transfer_elsewhere(Transfer::Copy));
+        on!(on_menu_move, |this| this.transfer_elsewhere(Transfer::Move));
         on!(on_menu_reveal, |this| this.reveal());
         on!(on_menu_pin, |this| this.pin_selected());
         on!(on_menu_trash, |this| this.ask_to_trash());
@@ -314,7 +352,9 @@ impl Controller {
         on!(on_save_view, |this, name| this.save_view(&name));
         on!(on_delete_view, |this, name| this.delete_view(name.into()));
 
-        on!(on_confirm, |this| this.confirm());
+        on!(on_confirm, |this| this.confirm(false));
+        on!(on_confirm_other, |this| this.confirm(true));
+        on!(on_stop_copying, |this| this.engine.stop_transfers());
         on!(on_dismiss, |this| this.dismiss());
         on!(on_toggle_tree_indexing, |this| this.toggle_tree_indexing());
     }
@@ -398,6 +438,7 @@ impl Controller {
                 let name = crate::db::split_path(&path).1;
                 self.fail(format!("Could not save the change to {name}: {message}"));
             }
+            Event::Transferring { bytes } => self.show_progress(bytes),
             Event::Error(message) => self.fail(message),
         }
     }
@@ -527,8 +568,13 @@ impl Controller {
         let rows = state.rows.borrow();
         let current = current.and_then(|path| rows.iter().position(|r| r.path == path));
         let present: HashSet<&str> = rows.iter().map(|r| r.path.as_str()).collect();
+        let arrived: HashSet<String> =
+            self.arriving.borrow_mut().extract_if(|p| present.contains(p.as_str())).collect();
+        let first = rows.iter().position(|r| arrived.contains(&r.path));
+        let current = first.or(current);
+        let old_selection = if arrived.is_empty() { &state.selection } else { &arrived };
         let selection: HashSet<String> =
-            state.selection.iter().filter(|p| present.contains(p.as_str())).cloned().collect();
+            old_selection.iter().filter(|p| present.contains(p.as_str())).cloned().collect();
         drop(rows);
         state.anchor = current.unwrap_or(0);
         state.selection = selection;
@@ -709,8 +755,15 @@ impl Controller {
         let Some(path) = self.path_at(index) else { return };
         self.window.set_current_row(row);
         self.window.set_current_column(if self.is_spreadsheet() { column } else { 1 });
-        if secondary && self.state.borrow().selection.contains(&path) {
-            // A menu for the whole selection.
+        let selected = {
+            let state = self.state.borrow();
+            state.selection.contains(&path) && (toggle || state.selection.len() > 1)
+        };
+        self.pressed_again.set(None);
+        self.arriving.borrow_mut().clear();
+        if selected && !extend {
+            // A menu for the whole selection, or it is about to be dragged.
+            self.pressed_again.set((!secondary).then_some((index, toggle)));
         } else if extend {
             self.extend_to(index);
         } else {
@@ -718,11 +771,26 @@ impl Controller {
             state.anchor = index;
             if !toggle || secondary {
                 state.selection = HashSet::from([path]);
-            } else if !state.selection.remove(&path) {
+            } else {
                 state.selection.insert(path);
             }
         }
         self.sync_selection();
+    }
+
+    /// The button was released above the row where it was pressed.
+    fn click(self: &Rc<Self>, row: i32) {
+        let Some((index, toggle)) = self.pressed_again.take() else { return };
+        if to_int(index) != row || self.is_dragging() {
+            return;
+        }
+        if !toggle {
+            return self.select_only(index);
+        }
+        if let Some(path) = self.path_at(index) {
+            self.state.borrow_mut().selection.remove(&path);
+            self.sync_selection();
+        }
     }
 
     fn path_at(&self, row: usize) -> Option<String> {
@@ -837,6 +905,9 @@ impl Controller {
                     window.invoke_focus_sidebar();
                 }
                 "d" => self.pin_folders(),
+                "c" => self.copy_files(false),
+                "x" => self.copy_files(true),
+                "v" => self.paste(),
                 "r" => self.reload(),
                 "z" => self.undo(),
                 key => match Self::mode_for_key(key) {
@@ -905,7 +976,9 @@ impl Controller {
 
     fn escape(self: &Rc<Self>) {
         let window = &self.window;
-        if self.state.borrow().question.is_some() {
+        if self.is_dragging() {
+            self.end_drag();
+        } else if self.state.borrow().question.is_some() {
             self.dismiss();
         } else if window.get_quick_look() {
             self.toggle_quick_look();
@@ -1145,7 +1218,18 @@ impl Controller {
                 };
                 (format!("Editing {n}: {change}?"), "Apply")
             }
+            Question::Replace(request, count) => {
+                let what = match (count, request.paths.as_slice()) {
+                    (1, [one]) => format!("“{}” is", crate::db::split_path(one).1),
+                    (1, _) => "1 file is".to_owned(),
+                    (n, _) => format!("{n} files are"),
+                };
+                let folder = crate::db::split_path(&request.folder).1;
+                (format!("{what} already in “{folder}”."), "Keep Both")
+            }
         };
+        let other = if matches!(question, Question::Replace(..)) { "Replace" } else { "" };
+        self.window.set_question_other(other.into());
         self.state.borrow_mut().question = Some(question);
         self.window.set_question(text.into());
         self.window.set_question_action(action.into());
@@ -1156,7 +1240,7 @@ impl Controller {
         self.window.set_question(SharedString::new());
     }
 
-    fn confirm(self: &Rc<Self>) {
+    fn confirm(self: &Rc<Self>, other: bool) {
         let question = self.state.borrow_mut().question.take();
         self.dismiss();
         self.window.invoke_focus_grid();
@@ -1173,6 +1257,9 @@ impl Controller {
                 if let Some(i) = index {
                     self.save(paths, i, &column, value);
                 }
+            }
+            Some(Question::Replace(request, _)) => {
+                self.transfer(request, if other { Clash::Replace } else { Clash::KeepBoth });
             }
             None => {}
         }
@@ -1220,26 +1307,6 @@ impl Controller {
             (state.columns[i].clone(), value.unwrap_or_default())
         };
         self.ask(Question::Fill { paths, column, value });
-    }
-
-    fn transfer(self: &Rc<Self>, copy: bool) {
-        let paths = self.selected();
-        if paths.is_empty() {
-            return;
-        }
-        let (engine, folder) = (self.engine.clone(), self.state.borrow().folder.clone());
-        let title = if copy { "Copy to" } else { "Move to" };
-        let work = async move {
-            let dialog = rfd::AsyncFileDialog::new().set_title(title).set_directory(folder);
-            let Some(target) = dialog.pick_folder().await else { return Ok(()) };
-            let target = target.path().to_str().context("That folder's name is not valid text")?;
-            if copy {
-                engine.copy_to(&paths, target).await
-            } else {
-                engine.move_to(&paths, target).await
-            }
-        };
-        self.attempt(work, |this, ()| this.refresh_soon());
     }
 
     // ─── Columns and views ──────────────────────────────────────────────────

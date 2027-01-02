@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use nomen::engine::{Engine, Event};
+use nomen::engine::{Clash, Engine, Event, Transfer, Transferred};
 use nomen::model::*;
 use nomen::preview::Previews;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -228,9 +228,49 @@ async fn file_operations_keep_metadata_attached() {
     assert!(app.engine.rename(&new, "photo.jpg").await.is_err());
 
     let sub = app.path("subfolder");
-    app.engine.copy_to(std::slice::from_ref(&new), &sub).await.unwrap();
+    let copied =
+        app.engine.transfer(std::slice::from_ref(&new), &sub, Transfer::Copy, Clash::Ask).await;
+    assert_eq!(copied.unwrap().paths, [format!("{sub}/notes.txt")]);
     assert_eq!(on_disk(&format!("{sub}/notes.txt"), "project").as_deref(), Some("P"));
-    assert!(app.engine.move_to(&[new], &sub).await.is_err(), "would overwrite the copy");
+
+    // Nothing is overwritten without asking, and then it is in the trash.
+    let moved =
+        app.engine.transfer(std::slice::from_ref(&new), &sub, Transfer::Move, Clash::Ask).await;
+    assert_eq!(moved.unwrap().clashes, [format!("{sub}/notes.txt")]);
+    assert!(Path::new(&new).exists());
+    let moved = app
+        .engine
+        .transfer(std::slice::from_ref(&new), &sub, Transfer::Move, Clash::KeepBoth)
+        .await;
+    assert_eq!(moved.unwrap().paths, [format!("{sub}/notes copy.txt")]);
+    assert!(!Path::new(&new).exists());
+    assert_eq!(app.engine.undo().await.unwrap(), Some(1));
+    assert!(Path::new(&new).exists() && !Path::new(&format!("{sub}/notes copy.txt")).exists());
+    assert_eq!(app.value("notes.txt").await.as_deref(), Some("P"));
+
+    // Next to the original there is no need to ask, and nothing to move.
+    let copied = app
+        .engine
+        .transfer(std::slice::from_ref(&new), &app.folder, Transfer::Copy, Clash::Ask)
+        .await;
+    assert_eq!(copied.unwrap().paths, [app.path("notes copy.txt")]);
+    let moved = app
+        .engine
+        .transfer(std::slice::from_ref(&new), &app.folder, Transfer::Move, Clash::Ask)
+        .await;
+    assert_eq!(moved.unwrap(), Transferred::default());
+
+    // What is gone replaces nothing.
+    let gone = [app.path("gone/notes.txt")];
+    assert!(app.engine.transfer(&gone, &sub, Transfer::Move, Clash::Replace).await.is_err());
+    assert!(Path::new(&format!("{sub}/notes.txt")).exists());
+
+    // A folder is not thrown away along with what should replace it.
+    fs::create_dir_all(format!("{sub}/a/a")).unwrap();
+    let inner = [format!("{sub}/a/a")];
+    let moved = app.engine.transfer(&inner, &sub, Transfer::Move, Clash::Replace).await.unwrap();
+    assert!(moved.error.is_some() && moved.paths.is_empty());
+    assert!(Path::new(&inner[0]).exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
